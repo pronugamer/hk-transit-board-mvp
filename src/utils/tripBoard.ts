@@ -12,11 +12,26 @@ export interface TripPlace {
   verified?: boolean;
 }
 
+export interface TripStopRef {
+  id: string;
+  name: string;
+  lat?: number;
+  lng?: number;
+  seq?: number;
+  walkMinutes?: number;
+}
+
 export interface TripSegment {
   id: string;
   kind: TripSegmentKind;
   /** 細分交通工具（用於圖示徽章與模式切換；不影響舊資料相容） */
   transitMode?: 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
+  /** 統一路線識別碼（如 kmb-69M / mtr-TML / lrt-705） */
+  routeId?: string;
+  /** 統一上落站結構（切換模式／路線時必須徹底清空，嚴禁跨模式殘留） */
+  boardStop?: TripStopRef;
+  alightStop?: TripStopRef;
+  viaStop?: TripStopRef;
   /** 顯示名，例如「101 巴士過海」「的士」；空就用類型名。 */
   label: string;
   from: TripPlace;
@@ -272,4 +287,81 @@ export function readLastTripRoute(): SavedTripRoute | null {
 
 export function saveLastTripRoute(route: SavedTripRoute): void {
   writeJson(TRIP_LAST_ROUTE_KEY, route);
+}
+
+/**
+ * 切換交通模式時徹底重置上一模式／路線嘅所有站點與路線欄位，
+ * 避免跨模式殘留（例如由巴士 69M 切去輕鐵時殘留「大窩口轉車站 -大窩口站」）。
+ */
+export function resetSegmentForModeSwitch(
+  seg: TripSegment,
+  mode: 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk',
+  origin: TripPlace,
+  destination: TripPlace
+): TripSegment {
+  const baseCleared: TripSegment = {
+    ...seg,
+    routeId: undefined,
+    boardStop: undefined,
+    alightStop: undefined,
+    viaStop: undefined,
+    busOperator: undefined,
+    busRoute: undefined,
+    busBound: undefined,
+    busStopId: undefined,
+    mtrLine: undefined,
+    mtrStation: undefined,
+  };
+  if (mode === 'walk') {
+    return {
+      ...baseCleared,
+      kind: 'walk',
+      transitMode: 'walk',
+      label: '步行',
+      from: origin,
+      to: destination,
+    };
+  }
+  const cleanFrom: TripPlace = {
+    title: origin.title || '起點',
+    actualLocation: origin.actualLocation || origin.title,
+    lat: origin.lat,
+    lng: origin.lng,
+    verified: origin.verified,
+  };
+  const needsTransferHint = mode === 'lrt' || mode === 'tram' || mode === 'ferry';
+  const cleanTo: TripPlace = needsTransferHint
+    ? {
+        title:
+          mode === 'lrt'
+            ? '需轉乘港鐵／暫無直達'
+            : mode === 'tram'
+              ? '電車站（參考班次）'
+              : '暫未接入即時數據',
+        verified: false,
+      }
+    : {
+        title: destination.title || '目的地',
+        actualLocation: destination.actualLocation || destination.title,
+        lat: destination.lat,
+        lng: destination.lng,
+        verified: destination.verified,
+      };
+  return {
+    ...baseCleared,
+    kind: 'transit',
+    transitMode: mode,
+    label:
+      mode === 'ferry'
+        ? '渡輪（參考班次）'
+        : mode === 'tram'
+          ? '電車（參考班次）'
+          : mode === 'lrt'
+            ? '輕鐵（需轉乘港鐵／暫無直達）'
+            : mode === 'mtr'
+              ? '港鐵'
+              : '暫未指定路線',
+    from: cleanFrom,
+    to: cleanTo,
+  };
 }

@@ -1275,6 +1275,40 @@ async function fetchKmbRouteStopsCached(
   return parsed;
 }
 
+export interface KmbRouteStopWithCoord {
+  seq: number;
+  stopId: string;
+  nameTc: string;
+  lat?: number;
+  lng?: number;
+}
+
+export async function fetchKmbRouteStopsWithCoords(
+  route: string,
+  bound: BusBoundPref,
+  serviceType = '1'
+): Promise<KmbRouteStopWithCoord[]> {
+  const [seqList, allStopsRes] = await Promise.all([
+    fetchKmbRouteStopsCached(route, bound, serviceType),
+    getAllKmbStopsWithCoords(),
+  ]);
+  if (seqList.length === 0) return [];
+  const coordMap = new Map<string, HkOfflineStopCompact>();
+  for (const s of allStopsRes.stops) {
+    coordMap.set(s.id, s);
+  }
+  return seqList.map((entry) => {
+    const info = coordMap.get(entry.stopId);
+    return {
+      seq: entry.seq,
+      stopId: entry.stopId,
+      nameTc: info?.n || entry.stopId,
+      lat: info?.lat,
+      lng: info?.lng,
+    };
+  });
+}
+
 export function calcDistanceMeters(
   lat1: number,
   lng1: number,

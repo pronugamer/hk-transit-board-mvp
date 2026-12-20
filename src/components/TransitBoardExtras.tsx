@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   HK_MTR_LINES,
+  fetchKmbRouteStopsWithCoords,
   fetchLrtNextTrains,
   fetchMtrNextTrains,
   fetchNearbyBusBoardRoutes,
@@ -8,8 +9,12 @@ import {
   type NearbyBusBoardRow,
 } from '../utils/hkTransitApi';
 import { HK_LRT_STATIONS, HK_TRAM_STOPS } from '../utils/hkLrtTramData';
-import { searchLocalHkLocationCandidates, type HkLocationCandidate } from '../utils/hkLocations';
-import type { TripPlace, TripSegment } from '../utils/tripBoard';
+import {
+  MTR_STATION_COORDS,
+  searchLocalHkLocationCandidates,
+  type HkLocationCandidate,
+} from '../utils/hkLocations';
+import type { TripPlace, TripSegment, TripStopRef } from '../utils/tripBoard';
 
 export type TransitModeKey = 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
 
@@ -1368,5 +1373,349 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         </div>
       )}
     </section>
+  );
+};
+
+interface StopPickerCandidate {
+  id: string;
+  name: string;
+  lat?: number;
+  lng?: number;
+  seq?: number;
+  distMeters?: number;
+  tag?: string;
+}
+
+interface StopPickerSheetProps {
+  open: boolean;
+  role: 'board' | 'alight';
+  transitSegment: TripSegment | null;
+  origin: TripPlace;
+  destination: TripPlace;
+  onSelectStop: (role: 'board' | 'alight', transitSegmentId: string, stop: TripStopRef) => void;
+  onClose: () => void;
+}
+
+/**
+ * 統一「上車站／落車站」選擇器（支援巴士、港鐵、輕鐵）：
+ * - 上車站（board）：起點附近 800m 內、該路線有停靠嘅候選站（按距離排序）
+ * - 落車站（alight）：所選上車站之後（seq > boardSeq），置頂最接近目的地 800m 內嘅 3–5 個站，
+ *   下方提供「顯示全部沿線落車站（X 個）」折疊清單。
+ */
+export const StopPickerSheet: React.FC<StopPickerSheetProps> = ({
+  open,
+  role,
+  transitSegment,
+  origin,
+  destination,
+  onSelectStop,
+  onClose,
+}) => {
+  const [loading, setLoading] = useState(false);
+  const [candidates, setCandidates] = useState<StopPickerCandidate[]>([]);
+  const [emptyHint, setEmptyHint] = useState<string>('');
+
+  const mode = useMemo(
+    () => (transitSegment ? resolveSegmentTransitMode(transitSegment) : 'bus'),
+    [transitSegment]
+  );
+
+  useEffect(() => {
+    if (!open || !transitSegment) return;
+    let cancelled = false;
+    setCandidates([]);
+    setEmptyHint('');
+
+    const targetLat = role === 'board' ? origin.lat : destination.lat;
+    const targetLng = role === 'board' ? origin.lng : destination.lng;
+
+    const run = async () => {
+      if (mode === 'bus' && transitSegment.busOperator === 'kmb' && transitSegment.busRoute) {
+        setLoading(true);
+        const list = await fetchKmbRouteStopsWithCoords(
+          transitSegment.busRoute,
+          transitSegment.busBound || 'outbound',
+          '1'
+        );
+        if (cancelled) return;
+        setLoading(false);
+        if (list.length === 0) {
+          setEmptyHint('暫無該路線沿線站點資料');
+          return;
+        }
+        const boardSeq =
+          transitSegment.boardStop?.seq ??
+          (transitSegment.busStopId
+            ? list.find((s) => s.stopId === transitSegment.busStopId)?.seq
+            : undefined) ??
+          0;
+        const filtered =
+          role === 'alight' && boardSeq > 0
+            ? list.filter((s) => s.seq > boardSeq)
+            : list;
+        const mapped: StopPickerCandidate[] = filtered.map((s) => ({
+          id: s.stopId,
+          name: s.nameTc,
+          lat: s.lat,
+          lng: s.lng,
+          seq: s.seq,
+          distMeters:
+            typeof targetLat === 'number' &&
+            typeof targetLng === 'number' &&
+            typeof s.lat === 'number' &&
+            typeof s.lng === 'number'
+              ? haversineMeters(targetLat, targetLng, s.lat, s.lng)
+              : undefined,
+          tag: `第${s.seq}站`,
+        }));
+        setCandidates(mapped);
+        return;
+      }
+
+      if (mode === 'mtr') {
+        const lineMeta = transitSegment.mtrLine
+          ? HK_MTR_LINES.find((l) => l.code === transitSegment.mtrLine)
+          : undefined;
+        const stationPool = lineMeta
+          ? lineMeta.stations.map((s, idx) => ({ line: lineMeta, sta: s, seq: idx + 1 }))
+          : HK_MTR_LINES.flatMap((l) =>
+              l.stations.map((s, idx) => ({ line: l, sta: s, seq: idx + 1 }))
+            );
+        const mapped: StopPickerCandidate[] = stationPool.map(({ line, sta, seq }) => {
+          const coord = MTR_STATION_COORDS[sta.code];
+          return {
+            id: `${line.code}-${sta.code}`,
+            name: `${sta.nameTc}港鐵站`,
+            lat: coord?.lat,
+            lng: coord?.lng,
+            seq,
+            distMeters:
+              typeof targetLat === 'number' &&
+              typeof targetLng === 'number' &&
+              coord
+                ? haversineMeters(targetLat, targetLng, coord.lat, coord.lng)
+                : undefined,
+            tag: line.nameTc,
+          };
+        });
+        setCandidates(mapped);
+        return;
+      }
+
+      if (mode === 'lrt') {
+        const mapped: StopPickerCandidate[] = HK_LRT_STATIONS.map((s) => ({
+          id: s.id,
+          name: `${s.nameTc}輕鐵站`,
+          lat: s.lat,
+          lng: s.lon,
+          distMeters:
+            typeof targetLat === 'number' && typeof targetLng === 'number'
+              ? haversineMeters(targetLat, targetLng, s.lat, s.lon)
+              : undefined,
+          tag: s.districtTc,
+        }));
+        if (role === 'alight') {
+          const nearDest = mapped.filter((x) => (x.distMeters ?? 99999) <= 1500);
+          if (nearDest.length === 0) {
+            setEmptyHint('需轉乘港鐵／暫無直達（目的地 1.5km 內無輕鐵站）');
+            return;
+          }
+          setCandidates(nearDest);
+          return;
+        }
+        const nearOrig = mapped.filter((x) => (x.distMeters ?? 99999) <= 1500);
+        if (nearOrig.length === 0) {
+          setEmptyHint('起點 1.5km 內未有輕鐵站');
+          return;
+        }
+        setCandidates(nearOrig);
+        return;
+      }
+
+      setEmptyHint('請先選擇巴士、港鐵或輕鐵路線');
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, role, transitSegment?.id, transitSegment?.busRoute, transitSegment?.busBound, transitSegment?.busStopId, transitSegment?.mtrLine, transitSegment?.boardStop?.seq, mode, origin.lat, origin.lng, destination.lat, destination.lng]);
+
+  const { pinned, rest } = useMemo(() => {
+    if (candidates.length === 0) return { pinned: [] as StopPickerCandidate[], rest: [] as StopPickerCandidate[] };
+    const byDist = [...candidates].sort(
+      (a, b) => (a.distMeters ?? 999999) - (b.distMeters ?? 999999)
+    );
+    if (role === 'board') {
+      const within800 = byDist.filter((x) => (x.distMeters ?? 999999) <= 800);
+      const top = within800.length > 0 ? within800.slice(0, 6) : byDist.slice(0, 5);
+      const topIds = new Set(top.map((x) => x.id));
+      return { pinned: top, rest: candidates.filter((x) => !topIds.has(x.id)) };
+    }
+    const withinDest = byDist.filter((x) => (x.distMeters ?? 999999) <= 800);
+    const top = withinDest.length > 0 ? withinDest.slice(0, 5) : byDist.slice(0, 3);
+    const topIds = new Set(top.map((x) => x.id));
+    return { pinned: top, rest: candidates.filter((x) => !topIds.has(x.id)) };
+  }, [candidates, role]);
+
+  if (!open || !transitSegment) return null;
+
+  const renderBtn = (st: StopPickerCandidate, highlight: boolean) => {
+    const activeId = role === 'board' ? transitSegment.boardStop?.id : transitSegment.alightStop?.id;
+    const isActive = activeId === st.id;
+    return (
+      <button
+        key={st.id}
+        type="button"
+        onClick={() => {
+          const walkMinutes =
+            typeof st.distMeters === 'number'
+              ? Math.max(1, Math.min(30, Math.round(st.distMeters / 75)))
+              : undefined;
+          onSelectStop(role, transitSegment.id, {
+            id: st.id,
+            name: st.name,
+            lat: st.lat,
+            lng: st.lng,
+            seq: st.seq,
+            walkMinutes,
+          });
+          onClose();
+        }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          width: '100%',
+          border: `2px solid ${isActive ? ORANGE : highlight ? '#1d4ed8' : INK}`,
+          background: isActive ? '#ffedd5' : '#fff',
+          padding: '8px 10px',
+          textAlign: 'left',
+          cursor: 'pointer',
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 900, fontSize: 13, color: INK }}>{st.name}</div>
+          <div style={{ fontSize: 11, color: '#64748b' }}>
+            {st.tag || ''}
+            {typeof st.distMeters === 'number'
+              ? ` · 距${role === 'board' ? '起點' : '目的地'}約 ${Math.round(st.distMeters)}m`
+              : ''}
+          </div>
+        </div>
+        {isActive && (
+          <span style={{ fontSize: 12, fontWeight: 900, color: ORANGE, whiteSpace: 'nowrap' }}>
+            ✓ 目前
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={role === 'board' ? '選擇上車站' : '選擇落車站'}
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 75,
+        display: 'flex',
+        alignItems: 'flex-end',
+        justifyContent: 'center',
+        background: 'rgba(0,0,0,0.68)',
+        padding: 12,
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: '100%',
+          maxWidth: 560,
+          maxHeight: '80vh',
+          overflowY: 'auto',
+          border: `3px solid ${INK}`,
+          background: CREAM,
+          color: INK,
+          boxShadow: '6px 6px 0 #000',
+          padding: 14,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 900 }}>
+              {role === 'board' ? '選擇上車站' : '選擇落車站'}
+            </div>
+            <div style={{ fontSize: 12, color: '#475569' }}>
+              {transitSegment.label || TRANSIT_MODE_META[mode].label}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{
+              border: `2px solid ${INK}`,
+              background: '#fff',
+              color: INK,
+              fontWeight: 900,
+              padding: '4px 10px',
+              cursor: 'pointer',
+            }}
+          >
+            關閉
+          </button>
+        </div>
+
+        {loading && (
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>載入沿線站點…</div>
+        )}
+        {!loading && emptyHint && (
+          <div
+            style={{
+              border: `2px solid ${INK}`,
+              background: '#fff',
+              padding: 12,
+              fontSize: 13,
+              fontWeight: 800,
+              color: '#b45309',
+            }}
+          >
+            {emptyHint}
+          </div>
+        )}
+        {!loading && pinned.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 12, fontWeight: 800, color: '#15803d' }}>
+              {role === 'board' ? '置頂推薦（起點附近）' : '置頂推薦（目的地附近）'}
+            </div>
+            {pinned.map((st) => renderBtn(st, true))}
+          </div>
+        )}
+        {!loading && rest.length > 0 && (
+          <details>
+            <summary
+              style={{
+                cursor: 'pointer',
+                fontSize: 12,
+                fontWeight: 800,
+                color: '#475569',
+                padding: '4px 0',
+              }}
+            >
+              顯示全部沿線{role === 'board' ? '上車站' : '落車站'}（{rest.length} 個）
+            </summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+              {rest.map((st) => renderBtn(st, false))}
+            </div>
+          </details>
+        )}
+      </div>
+    </div>
   );
 };

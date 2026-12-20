@@ -14,14 +14,17 @@ import {
   TRIP_SEGMENT_KIND_META,
   defaultSegmentsForMode,
   formatFare,
+  resetSegmentForModeSwitch,
   segmentFare,
   tripTotals,
   type TripPlace,
   type TripSegment,
+  type TripStopRef,
 } from './utils/tripBoard';
 import {
   SegmentModePickerSheet,
   StationArrivalBoard,
+  StopPickerSheet,
   TRANSIT_MODE_META,
   resolveSegmentTransitMode,
   resolveTransitSearchAnchor,
@@ -197,6 +200,10 @@ export const App: React.FC = () => {
   const [screen, setScreen] = useState<Screen>('setup');
   const [arrivalBoardOpen, setArrivalBoardOpen] = useState(false);
   const [modePickerSegmentId, setModePickerSegmentId] = useState<string | null>(null);
+  const [stopPicker, setStopPicker] = useState<{
+    role: 'board' | 'alight';
+    transitSegmentId: string;
+  } | null>(null);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [sameStopState, setSameStopState] = useState<SameStopState>('idle');
   const [sameStopRows, setSameStopRows] = useState<NearbyBusBoardRow[]>([]);
@@ -329,47 +336,61 @@ export const App: React.FC = () => {
   }, [screen, currentSeg?.busOperator, currentSeg?.busRoute, currentSeg?.busStopId, currentSeg?.busBound, origin, destination, refreshTick]);
 
   const handleSelectSegmentMode = useCallback((segmentId: string, mode: TransitModeKey) => {
+    setSameStopRows([]);
+    setSameStopState('idle');
+    setSelectedEtaText('');
     setSegments((prev) =>
-      prev.map((seg) => {
-        if (seg.id !== segmentId) return seg;
-        if (mode === 'walk') {
-          return {
-            ...seg,
-            kind: 'walk',
-            transitMode: 'walk',
-            label: '步行',
-            busOperator: undefined,
-            busRoute: undefined,
-            busBound: undefined,
-            busStopId: undefined,
-            mtrLine: undefined,
-            mtrStation: undefined,
-          };
-        }
-        return {
-          ...seg,
-          kind: 'transit',
-          transitMode: mode,
-          label:
-            mode === 'ferry'
-              ? '渡輪（參考班次）'
-              : mode === 'tram'
-                ? '電車（參考班次）'
-                : mode === 'lrt'
-                  ? '輕鐵'
-                  : mode === 'mtr'
-                    ? '港鐵'
-                    : '暫未指定路線',
-          busOperator: mode === 'bus' ? seg.busOperator : undefined,
-          busRoute: mode === 'bus' ? seg.busRoute : undefined,
-          busBound: mode === 'bus' ? seg.busBound : undefined,
-          busStopId: mode === 'bus' ? seg.busStopId : undefined,
-          mtrLine: mode === 'mtr' ? seg.mtrLine : undefined,
-          mtrStation: mode === 'mtr' ? seg.mtrStation : undefined,
-        };
-      })
+      prev.map((seg) =>
+        seg.id === segmentId
+          ? resetSegmentForModeSwitch(seg, mode, seg.from, seg.to)
+          : seg
+      )
     );
   }, []);
+
+  const handleSelectStopForTransit = useCallback(
+    (role: 'board' | 'alight', transitSegmentId: string, stop: TripStopRef) => {
+      const stopPlace: TripPlace = {
+        title: stop.name,
+        actualLocation: stop.name,
+        lat: stop.lat,
+        lng: stop.lng,
+        verified: true,
+      };
+      setSegments((prev) => {
+        const updated = prev.map((seg) => {
+          if (seg.id !== transitSegmentId) return seg;
+          if (role === 'board') {
+            const isMtr = seg.transitMode === 'mtr' || Boolean(seg.mtrLine);
+            const mtrParts = isMtr && stop.id.includes('-') ? stop.id.split('-') : null;
+            return {
+              ...seg,
+              boardStop: stop,
+              from: stopPlace,
+              busStopId: seg.transitMode === 'bus' || seg.busOperator ? stop.id : seg.busStopId,
+              mtrLine: mtrParts ? mtrParts[0] : seg.mtrLine,
+              mtrStation: mtrParts ? mtrParts[1] : seg.mtrStation,
+            };
+          }
+          return {
+            ...seg,
+            alightStop: stop,
+            to: stopPlace,
+          };
+        });
+        const targetSeg = updated.find((s) => s.id === transitSegmentId);
+        if (!targetSeg) return updated;
+        return syncAdjacentWalkSegments(
+          updated,
+          transitSegmentId,
+          role === 'board' ? stopPlace : targetSeg.from,
+          origin,
+          role === 'alight' ? stopPlace : targetSeg.to
+        );
+      });
+    },
+    [origin]
+  );
 
   const switchToRowForSegment = useCallback(
     (segmentId: string, row: NearbyBusBoardRow) => {
@@ -407,11 +428,29 @@ export const App: React.FC = () => {
                 ...seg,
                 kind: 'transit' as const,
                 transitMode: 'bus' as const,
+                routeId: `${row.operator}-${row.route}`,
                 label,
                 busOperator: row.operator,
                 busRoute: row.route,
                 busBound: row.bound,
                 busStopId: row.stopId,
+                boardStop: {
+                  id: row.stopId,
+                  name: row.stopNameTc,
+                  lat: row.stopLat,
+                  lng: row.stopLng,
+                  seq: row.stopSeq,
+                },
+                alightStop:
+                  row.isDirectMatch && row.destStopId && row.destStopNameTc
+                    ? {
+                        id: row.destStopId,
+                        name: row.destStopNameTc,
+                        lat: row.destStopLat,
+                        lng: row.destStopLng,
+                      }
+                    : undefined,
+                viaStop: undefined,
                 mtrLine: undefined,
                 mtrStation: undefined,
                 from: boardPlace,
@@ -671,7 +710,22 @@ export const App: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => (screen === 'live' ? setCurrentIdx(idx) : setModePickerSegmentId(seg.id))}
+                    onClick={() => {
+                      if (seg.kind === 'walk') {
+                        const nextSeg = segments[idx + 1];
+                        const prevSeg = segments[idx - 1];
+                        if (nextSeg && nextSeg.kind === 'transit') {
+                          setStopPicker({ role: 'board', transitSegmentId: nextSeg.id });
+                          return;
+                        }
+                        if (prevSeg && prevSeg.kind === 'transit') {
+                          setStopPicker({ role: 'alight', transitSegmentId: prevSeg.id });
+                          return;
+                        }
+                      }
+                      if (screen === 'live') setCurrentIdx(idx);
+                      else setModePickerSegmentId(seg.id);
+                    }}
                     style={{
                       flex: 1,
                       minWidth: 0,
@@ -852,6 +906,20 @@ export const App: React.FC = () => {
           )}
         </>
       )}
+
+      <StopPickerSheet
+        open={stopPicker !== null}
+        role={stopPicker?.role || 'board'}
+        transitSegment={
+          stopPicker
+            ? segments.find((s) => s.id === stopPicker.transitSegmentId) ?? null
+            : null
+        }
+        origin={origin}
+        destination={destination}
+        onSelectStop={handleSelectStopForTransit}
+        onClose={() => setStopPicker(null)}
+      />
 
       <SegmentModePickerSheet
         open={modePickerSegment !== null}
