@@ -328,6 +328,22 @@ export const App: React.FC = () => {
         lng: row.stopLng,
         verified: true,
       };
+      const alightPlace: TripPlace =
+        row.isDirectMatch && row.destStopNameTc
+          ? {
+              title: row.destStopNameTc,
+              actualLocation: row.destStopNameTc,
+              verified: true,
+            }
+          : {
+              title: `往${row.destTc}（需自行確認轉乘）`,
+              actualLocation: row.destTc,
+              verified: false,
+            };
+      const label = row.isDirectMatch
+        ? `${row.route} 巴士`
+        : `${row.route} 巴士（未核實往目的地）`;
+
       setSegments((prev) => {
         const updated = prev.map((seg) =>
           seg.id === segmentId
@@ -335,7 +351,7 @@ export const App: React.FC = () => {
                 ...seg,
                 kind: 'transit' as const,
                 transitMode: 'bus' as const,
-                label: `${row.route} 巴士`,
+                label,
                 busOperator: row.operator,
                 busRoute: row.route,
                 busBound: row.bound,
@@ -343,10 +359,11 @@ export const App: React.FC = () => {
                 mtrLine: undefined,
                 mtrStation: undefined,
                 from: boardPlace,
+                to: alightPlace,
               }
             : seg
         );
-        return syncAdjacentWalkSegments(updated, segmentId, boardPlace, origin);
+        return syncAdjacentWalkSegments(updated, segmentId, boardPlace, origin, alightPlace);
       });
     },
     [origin]
@@ -638,8 +655,10 @@ export const App: React.FC = () => {
               {sameStopState === 'unavailable' && (
                 <div className="muted">暫無同站實時班次（unavailable）</div>
               )}
-              {sameStopState === 'live' &&
-                sameStopRows.slice(0, 8).map((row) => (
+              {sameStopState === 'live' && (() => {
+                const verifiedRows = sameStopRows.filter((r) => r.isDirectMatch);
+                const otherRows = sameStopRows.filter((r) => !r.isDirectMatch);
+                const renderRow = (row: NearbyBusBoardRow, verified: boolean) => (
                   <button
                     key={row.key}
                     type="button"
@@ -649,10 +668,14 @@ export const App: React.FC = () => {
                   >
                     <div>
                       <strong style={{ fontSize: 14 }}>
-                        {row.route} {row.isDirectMatch ? '· 直達' : ''}
+                        {row.route}{' '}
+                        <span style={{ fontSize: 12, color: verified ? '#15803d' : '#b45309' }}>
+                          {verified ? '· 已核實直達' : `· 往${row.destTc}（未核實往目的地）`}
+                        </span>
                       </strong>
                       <div className="muted">
                         {row.stopNameTc}（約 {Math.round(row.distanceMeters)}m）
+                        {verified && row.destStopNameTc ? ` → ${row.destStopNameTc}` : ''}
                       </div>
                     </div>
                     <div style={{ textAlign: 'right', fontSize: 12, fontWeight: 800 }}>
@@ -664,7 +687,29 @@ export const App: React.FC = () => {
                         : row.statusText || '尾班已過'}
                     </div>
                   </button>
-                ))}
+                );
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {verifiedRows.length > 0 ? (
+                      verifiedRows.slice(0, 8).map((row) => renderRow(row, true))
+                    ) : (
+                      <div style={{ fontSize: 12, fontWeight: 800, color: '#b45309' }}>
+                        暫無已核實直達「{destination.title}」嘅附近巴士路線
+                      </div>
+                    )}
+                    {otherRows.length > 0 && (
+                      <details>
+                        <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 800, color: '#475569' }}>
+                          附近其他路線（未核實往目的地，{otherRows.length} 條）
+                        </summary>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                          {otherRows.slice(0, 8).map((row) => renderRow(row, false))}
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
           )}
 

@@ -499,62 +499,101 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
             gap: 8,
           }}
         >
-          {activeMode === 'bus' && (
-            <>
-              <div style={{ fontWeight: 900, fontSize: 14 }}>同站候選巴士路線（500m 內）</div>
-              {effectiveBusState === 'loading' && (
-                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>載入中…</div>
-              )}
-              {effectiveBusState === 'unavailable' && (
-                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
-                  附近暫無此交通工具站點或暫無即時數據
-                </div>
-              )}
-              {effectiveBusState === 'idle' && effectiveBusRows.length === 0 && (
-                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
-                  附近暫無此交通工具站點
-                </div>
-              )}
-              {effectiveBusRows.map((row) => {
-                const selected = segment.busRoute === row.route && segment.busStopId === row.stopId;
-                return (
-                  <button
-                    key={row.key}
-                    type="button"
-                    onClick={() => {
-                      onSelectBusRow(segment.id, row);
-                      onClose();
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      border: `2px solid ${selected ? ORANGE : INK}`,
-                      background: selected ? '#ffedd5' : '#fff',
-                      padding: '8px 10px',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 900, fontSize: 14, color: INK }}>
-                        {row.route} {row.isDirectMatch ? '・直達目的地附近' : ''}
-                      </div>
-                      <div style={{ fontSize: 12, color: '#64748b' }}>
-                        {row.stopNameTc}（約 {Math.round(row.distanceMeters)}m）
-                      </div>
+          {activeMode === 'bus' && (() => {
+            const verifiedRows = effectiveBusRows.filter((r) => r.isDirectMatch);
+            const otherRows = effectiveBusRows.filter((r) => !r.isDirectMatch);
+            const renderBusRowBtn = (row: NearbyBusBoardRow, verified: boolean) => {
+              const selected = segment.busRoute === row.route && segment.busStopId === row.stopId;
+              return (
+                <button
+                  key={row.key}
+                  type="button"
+                  onClick={() => {
+                    onSelectBusRow(segment.id, row);
+                    onClose();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    border: `2px solid ${selected ? ORANGE : verified ? '#1d4ed8' : INK}`,
+                    background: selected ? '#ffedd5' : '#fff',
+                    padding: '8px 10px',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 900, fontSize: 14, color: INK }}>
+                      {row.route}{' '}
+                      <span style={{ fontSize: 12, fontWeight: 700, color: verified ? '#15803d' : '#b45309' }}>
+                        {verified ? '・已核實直達' : `・往${row.destTc}（未核實往目的地）`}
+                      </span>
                     </div>
-                    <div style={{ fontWeight: 800, fontSize: 12, color: selected ? ORANGE : '#1d4ed8', whiteSpace: 'nowrap' }}>
-                      {row.slots.length > 0
-                        ? `${row.slots[0].minutesAway} 分`
-                        : row.statusText || '暫無班次'}
+                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                      {row.stopNameTc}（約 {Math.round(row.distanceMeters)}m）
+                      {verified && row.destStopNameTc ? ` → ${row.destStopNameTc}` : ''}
                     </div>
-                  </button>
-                );
-              })}
-            </>
-          )}
+                  </div>
+                  <div style={{ fontWeight: 800, fontSize: 12, color: selected ? ORANGE : '#1d4ed8', whiteSpace: 'nowrap' }}>
+                    {row.slots.length > 0
+                      ? `${row.slots[0].minutesAway} 分`
+                      : row.statusText || '暫無班次'}
+                  </div>
+                </button>
+              );
+            };
+            return (
+              <>
+                <div style={{ fontWeight: 900, fontSize: 14 }}>候選巴士路線（500m 內）</div>
+                {effectiveBusState === 'loading' && (
+                  <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>載入中…</div>
+                )}
+                {effectiveBusState === 'unavailable' && (
+                  <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                    附近暫無此交通工具站點或暫無即時數據
+                  </div>
+                )}
+                {effectiveBusState === 'idle' && effectiveBusRows.length === 0 && (
+                  <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                    附近暫無此交通工具站點
+                  </div>
+                )}
+                {effectiveBusState === 'live' && verifiedRows.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ fontSize: 12, fontWeight: 800, color: '#15803d' }}>
+                      可直達目的地附近（已核實 {verifiedRows.length} 條）
+                    </div>
+                    {verifiedRows.map((row) => renderBusRowBtn(row, true))}
+                  </div>
+                )}
+                {effectiveBusState === 'live' && verifiedRows.length === 0 && (
+                  <div style={{ fontSize: 12, color: '#b45309', fontWeight: 800 }}>
+                    暫無已核實直達「{destination.title}」嘅附近巴士路線（請改用港鐵或自行確認轉乘）
+                  </div>
+                )}
+                {effectiveBusState === 'live' && otherRows.length > 0 && (
+                  <details style={{ marginTop: 4 }}>
+                    <summary
+                      style={{
+                        cursor: 'pointer',
+                        fontSize: 12,
+                        fontWeight: 800,
+                        color: '#475569',
+                        padding: '4px 0',
+                      }}
+                    >
+                      附近其他路線（未核實往目的地，{otherRows.length} 條）
+                    </summary>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                      {otherRows.map((row) => renderBusRowBtn(row, false))}
+                    </div>
+                  </details>
+                )}
+              </>
+            );
+          })()}
 
           {activeMode === 'mtr' && (
             <>
