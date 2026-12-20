@@ -1,0 +1,33 @@
+{
+  "name": "hk-transit-board-mvp",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Hong Kong public transit trip board core & MVP UI — live KMB/CTB/MTR/LRT ETA with honest unavailable states.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pronugamer/hk-transit-board-mvp.git"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/trip-board.test.ts tests/hk-location-search.test.ts"
+  },
+  "dependencies": {
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0"
+  }
+}
