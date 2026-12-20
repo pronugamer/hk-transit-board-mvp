@@ -370,18 +370,39 @@ export function resetSegmentForModeSwitch(
  * 清理重複多出嚟嘅空白／未指定「公共交通」分段：
  * 確保標準三段式行程（步行 → 交通 → 步行）唔會無故多出一格空嘅公共交通。
  */
-export function sanitizeTripSegments(segments: TripSegment[]): TripSegment[] {
-  if (segments.length <= 1) return segments;
-  const isEmptyTransit = (s: TripSegment) =>
-    s.kind === 'transit' &&
+export function isTripSegmentUnassigned(s: TripSegment): boolean {
+  if (s.kind !== 'transit') return false;
+  return (
     !s.busRoute &&
     !s.mtrLine &&
     !s.routeId &&
     (!s.label ||
       s.label === '暫未指定路線' ||
       s.label === '暫無直達路線' ||
-      s.label === '公共交通');
-  const hasRealTransit = segments.some((s) => s.kind === 'transit' && !isEmptyTransit(s));
+      s.label === '待配對路線' ||
+      s.label === '公共交通' ||
+      s.label === '港鐵')
+  );
+}
+
+export function sanitizeTripSegments(segments: TripSegment[]): TripSegment[] {
+  if (segments.length <= 1) return segments;
+  const hasRealTransit = segments.some((s) => s.kind === 'transit' && !isTripSegmentUnassigned(s));
   if (!hasRealTransit) return segments;
-  return segments.filter((s) => !isEmptyTransit(s));
+  return segments.filter((s) => !isTripSegmentUnassigned(s));
+}
+
+/**
+ * 自動儲存最近／常用路線（去重並保留最近 4 條，按最近使用排序）。
+ */
+export function recordRecentTripRoute(route: SavedTripRoute, maxCount = 4): SavedTripRoute[] {
+  const existing = readSavedTripRoutes();
+  const sig = `${(route.origin.actualLocation || route.origin.title).trim()}=>${(route.destination.actualLocation || route.destination.title).trim()}`;
+  const filtered = existing.filter((r) => {
+    const rSig = `${(r.origin.actualLocation || r.origin.title).trim()}=>${(r.destination.actualLocation || r.destination.title).trim()}`;
+    return rSig !== sig && r.id !== route.id;
+  });
+  const next = [{ ...route, updatedAt: Date.now() }, ...filtered].slice(0, maxCount);
+  writeJson(TRIP_SAVED_ROUTES_KEY, next);
+  return next;
 }

@@ -599,9 +599,9 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                       <span style={{ fontSize: 12, fontWeight: 700, color: verified ? '#15803d' : '#b45309' }}>
                         {verified
                           ? row.isIntermediateMatch
-                            ? '・已核實可達（經中途站）'
-                            : '・已核實往目的地'
-                          : `・往${row.destTc}（未核實往目的地）`}
+                            ? '・經目的地附近'
+                            : '・直達目的地'
+                          : `・往${row.destTc}`}
                       </span>
                     </div>
                     <div style={{ fontSize: 12, color: '#64748b' }}>
@@ -697,7 +697,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                         padding: '4px 0',
                       }}
                     >
-                      附近其他路線（未核實往目的地，{otherRows.length} 條）
+                      其他附近路線（{otherRows.length} 條）
                     </summary>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
                       {otherRows.map((row) => renderBusRowBtn(row, false))}

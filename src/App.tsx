@@ -14,10 +14,16 @@ import {
   TRIP_SEGMENT_KIND_META,
   defaultSegmentsForMode,
   formatFare,
+  isTripSegmentUnassigned,
+  readLastTripRoute,
+  readSavedTripRoutes,
+  recordRecentTripRoute,
   resetSegmentForModeSwitch,
   sanitizeTripSegments,
+  saveLastTripRoute,
   segmentFare,
   tripTotals,
+  type SavedTripRoute,
   type TripPlace,
   type TripSegment,
   type TripStopRef,
@@ -210,8 +216,18 @@ export const App: React.FC = () => {
   const [sameStopRows, setSameStopRows] = useState<NearbyBusBoardRow[]>([]);
   const [selectedEtaText, setSelectedEtaText] = useState<string>('');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [savedRoutes, setSavedRoutes] = useState<SavedTripRoute[]>(() => readSavedTripRoutes());
+  const [lastRoute, setLastRoute] = useState<SavedTripRoute | null>(() => readLastTripRoute());
 
   const totals = useMemo(() => tripTotals(segments), [segments]);
+  const allTransitUnassigned = useMemo(() => {
+    const transits = segments.filter((s) => s.kind === 'transit');
+    return transits.length > 0 && transits.every(isTripSegmentUnassigned);
+  }, [segments]);
+  const canStartTrip =
+    Boolean((origin.actualLocation || origin.title || '').trim()) &&
+    Boolean((destination.actualLocation || destination.title || '').trim()) &&
+    !allTransitUnassigned;
   const currentSeg = segments[currentIdx];
   const boardTargetSeg = useMemo(() => {
     if (!currentSeg) return null;
@@ -761,8 +777,15 @@ export const App: React.FC = () => {
                       {isCurrent && <span style={{ fontSize: 11, fontWeight: 800, color: '#c2410c' }}>進行中</span>}
                     </div>
                     <div className="muted" style={{ marginTop: 4 }}>
-                      {seg.from.title} → {seg.to.title} · {seg.minutes} 分鐘 ·{' '}
-                      {fare.known ? (fare.amount === null ? '免費' : `HK$${fare.amount}`) : '車費未知'}
+                      {seg.from.title} → {seg.to.title} ·{' '}
+                      {isTripSegmentUnassigned(seg) ? '—' : `${seg.minutes} 分鐘`} ·{' '}
+                      {isTripSegmentUnassigned(seg)
+                        ? '—'
+                        : fare.known
+                          ? fare.amount === null
+                            ? '免費'
+                            : `HK$${fare.amount}`
+                          : '車費未知'}
                     </div>
                   </button>
                   {screen === 'live' && isCurrent && idx < segments.length - 1 && (
@@ -820,14 +843,19 @@ export const App: React.FC = () => {
                           {verified
                             ? row.isDirectMatch
                               ? row.isIntermediateMatch
-                                ? '· 已核實可達（經中途站）'
-                                : '· 已核實往目的地'
-                              : `· 目前選定路線（往${row.destTc}）`
-                            : `· 往${row.destTc}（未核實往目的地）`}
+                                ? '· 經目的地附近'
+                                : '· 直達目的地'
+                              : `· 往${row.destTc}`
+                            : `· 往${row.destTc}`}
                         </span>
                       </strong>
                       <div className="muted">
-                        {row.stopNameTc}（約 {Math.round(row.distanceMeters)}m）
+                        {boardTargetSeg &&
+                        currentSeg?.kind === 'walk' &&
+                        row.stopNameTc ===
+                          (boardTargetSeg.boardStop?.name || boardTargetSeg.from.title)
+                          ? `約 ${Math.round(row.distanceMeters)}m`
+                          : `${row.stopNameTc}（約 ${Math.round(row.distanceMeters)}m）`}
                         {verified && row.destStopNameTc ? ` → ${row.destStopNameTc}` : ''}
                       </div>
                     </div>
@@ -871,7 +899,7 @@ export const App: React.FC = () => {
                     {otherRows.length > 0 && (
                       <details>
                         <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 800, color: '#475569' }}>
-                          附近其他路線（未核實往目的地，{otherRows.length} 條）
+                          其他附近路線（{otherRows.length} 條）
                         </summary>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
                           {otherRows.slice(0, 8).map((row) => renderRow(row, false))}
@@ -898,6 +926,42 @@ export const App: React.FC = () => {
                 gap: 8,
               }}
             >
+              {(savedRoutes.length > 0 || lastRoute) && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto', flexWrap: 'nowrap' }}>
+                  <span style={{ fontSize: 11, fontWeight: 800, color: '#cbd5e1', flexShrink: 0 }}>常用：</span>
+                  {lastRoute && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: '4px 8px', fontSize: 11, flexShrink: 0, whiteSpace: 'nowrap' }}
+                      onClick={() => {
+                        setOrigin(lastRoute.origin);
+                        setDestination(lastRoute.destination);
+                        setSegments(sanitizeTripSegments(lastRoute.segments));
+                        setCurrentIdx(0);
+                      }}
+                    >
+                      上次路線
+                    </button>
+                  )}
+                  {savedRoutes.slice(0, 4).map((route) => (
+                    <button
+                      key={route.id}
+                      type="button"
+                      className="btn"
+                      style={{ padding: '4px 8px', fontSize: 11, flexShrink: 0, whiteSpace: 'nowrap' }}
+                      onClick={() => {
+                        setOrigin(route.origin);
+                        setDestination(route.destination);
+                        setSegments(sanitizeTripSegments(route.segments));
+                        setCurrentIdx(0);
+                      }}
+                    >
+                      {route.origin.title}→{route.destination.title}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div
                 style={{
                   border: '2px solid #141b34',
@@ -909,18 +973,41 @@ export const App: React.FC = () => {
                   padding: '8px 10px',
                 }}
               >
-                預計總時間：{totals.minutes} 分鐘 · 車費：
-                {totals.hasUnknownFare
-                  ? totals.fare > 0
-                    ? `${formatFare(totals.fare)} 起（部分未知）`
-                    : '未知'
-                  : `${totals.hasEstimatedFare ? '約 ' : ''}${formatFare(totals.fare)}`}
+                {canStartTrip ? (
+                  <>
+                    預計總時間：{totals.minutes} 分鐘 · 車費：
+                    {totals.hasUnknownFare
+                      ? totals.fare > 0
+                        ? `${formatFare(totals.fare)} 起（部分未知）`
+                        : '未知'
+                      : `${totals.hasEstimatedFare ? '約 ' : ''}${formatFare(totals.fare)}`}
+                  </>
+                ) : (
+                  '請先選擇起終點與路線（—）'
+                )}
               </div>
               <button
                 type="button"
+                disabled={!canStartTrip}
                 className="btn btn-primary"
                 style={{ width: '100%', padding: '12px 14px', fontSize: 16 }}
-                onClick={() => setScreen('live')}
+                onClick={() => {
+                  if (!canStartTrip) return;
+                  const cleaned = sanitizeTripSegments(segments);
+                  setSegments(cleaned);
+                  const route: SavedTripRoute = {
+                    id: `route-${Date.now().toString(36)}`,
+                    name: `${origin.title}→${destination.title}`,
+                    origin,
+                    destination,
+                    segments: cleaned,
+                    updatedAt: Date.now(),
+                  };
+                  saveLastTripRoute(route);
+                  setLastRoute(route);
+                  setSavedRoutes(recordRecentTripRoute(route, 4));
+                  setScreen('live');
+                }}
               >
                 ▶ 開始行程
               </button>
