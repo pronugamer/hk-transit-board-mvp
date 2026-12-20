@@ -1,0 +1,1031 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  HK_MTR_LINES,
+  fetchLrtNextTrains,
+  fetchMtrNextTrains,
+  fetchNearbyBusBoardRoutes,
+  type LrtStationScheduleResult,
+  type NearbyBusBoardRow,
+} from '../utils/hkTransitApi';
+import { HK_LRT_STATIONS, HK_TRAM_STOPS } from '../utils/hkLrtTramData';
+import { searchLocalHkLocationCandidates, type HkLocationCandidate } from '../utils/hkLocations';
+import type { TripPlace, TripSegment } from '../utils/tripBoard';
+
+export type TransitModeKey = 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
+
+export interface TransitModeOption {
+  key: TransitModeKey;
+  label: string;
+  badge: string;
+  color: string;
+  isLiveSupported: boolean;
+}
+
+export const TRANSIT_MODE_OPTIONS: TransitModeOption[] = [
+  { key: 'bus', label: '巴士', badge: '巴', color: '#1d4ed8', isLiveSupported: true },
+  { key: 'mtr', label: '港鐵', badge: '鐵', color: '#b91c1c', isLiveSupported: true },
+  { key: 'lrt', label: '輕鐵', badge: '輕', color: '#7c3aed', isLiveSupported: true },
+  { key: 'tram', label: '電車', badge: '電', color: '#047857', isLiveSupported: false },
+  { key: 'ferry', label: '渡輪', badge: '船', color: '#0369a1', isLiveSupported: false },
+  { key: 'walk', label: '步行', badge: '步', color: '#0f766e', isLiveSupported: false },
+];
+
+export const TRANSIT_MODE_META: Record<TransitModeKey, TransitModeOption> = {
+  bus: TRANSIT_MODE_OPTIONS[0],
+  mtr: TRANSIT_MODE_OPTIONS[1],
+  lrt: TRANSIT_MODE_OPTIONS[2],
+  tram: TRANSIT_MODE_OPTIONS[3],
+  ferry: TRANSIT_MODE_OPTIONS[4],
+  walk: TRANSIT_MODE_OPTIONS[5],
+};
+
+export function resolveSegmentTransitMode(segment: TripSegment): TransitModeKey {
+  if (segment.transitMode) return segment.transitMode;
+  if (segment.kind === 'walk') return 'walk';
+  if (segment.mtrLine || segment.mtrStation) return 'mtr';
+  return 'bus';
+}
+
+const INK = '#141b34';
+const CREAM = '#fdf3d8';
+const ORANGE = '#f97316';
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function findMatchingMtrStations(text: string): Array<{
+  lineCode: string;
+  lineName: string;
+  lineColor: string;
+  staCode: string;
+  staName: string;
+}> {
+  const q = text.trim();
+  const results: Array<{
+    lineCode: string;
+    lineName: string;
+    lineColor: string;
+    staCode: string;
+    staName: string;
+  }> = [];
+  for (const line of HK_MTR_LINES) {
+    for (const sta of line.stations) {
+      if (!q || q.includes(sta.nameTc) || sta.nameTc.includes(q)) {
+        results.push({
+          lineCode: line.code,
+          lineName: line.nameTc,
+          lineColor: line.color,
+          staCode: sta.code,
+          staName: sta.nameTc,
+        });
+      }
+    }
+  }
+  return results.slice(0, 12);
+}
+
+interface SegmentModePickerSheetProps {
+  open: boolean;
+  segment: TripSegment | null;
+  origin: TripPlace;
+  destination: TripPlace;
+  busRows: NearbyBusBoardRow[];
+  busState: 'idle' | 'loading' | 'live' | 'unavailable';
+  onSelectMode: (segmentId: string, mode: TransitModeKey) => void;
+  onSelectBusRow: (segmentId: string, row: NearbyBusBoardRow) => void;
+  onSelectMtrStation: (
+    segmentId: string,
+    lineCode: string,
+    lineName: string,
+    staCode: string,
+    staName: string
+  ) => void;
+  onSelectLrtStation: (segmentId: string, stationId: string, stationName: string) => void;
+  onSelectTramStop: (segmentId: string, stopName: string) => void;
+  onClose: () => void;
+}
+
+export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
+  open,
+  segment,
+  origin,
+  destination,
+  busRows,
+  busState,
+  onSelectMode,
+  onSelectBusRow,
+  onSelectMtrStation,
+  onSelectLrtStation,
+  onSelectTramStop,
+  onClose,
+}) => {
+  const [activeMode, setActiveMode] = useState<TransitModeKey>('bus');
+  const [mtrSlots, setMtrSlots] = useState<Array<{ hm: string; minutesAway: number; destLabel?: string; platform?: string }>>([]);
+  const [mtrStatus, setMtrStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
+  const [selectedMtrIdx, setSelectedMtrIdx] = useState(0);
+  const [lrtResult, setLrtResult] = useState<LrtStationScheduleResult | null>(null);
+  const [lrtStatus, setLrtStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
+  const [selectedLrtId, setSelectedLrtId] = useState('');
+
+  useEffect(() => {
+    if (open && segment) {
+      setActiveMode(resolveSegmentTransitMode(segment));
+      setSelectedMtrIdx(0);
+    }
+  }, [open, segment?.id]);
+
+  const anchorPlace = useMemo(() => {
+    if (!segment) return origin;
+    return typeof segment.from.lat === 'number' && typeof segment.from.lng === 'number'
+      ? segment.from
+      : origin;
+  }, [segment, origin]);
+
+  const anchorText = useMemo(
+    () =>
+      [
+        segment?.from.actualLocation,
+        segment?.from.title,
+        origin.actualLocation,
+        origin.title,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    [segment, origin]
+  );
+
+  const mtrMatches = useMemo(
+    () => findMatchingMtrStations(anchorPlace.actualLocation || anchorPlace.title || ''),
+    [anchorPlace.actualLocation, anchorPlace.title]
+  );
+
+  const lrtMatches = useMemo(() => {
+    if (typeof anchorPlace.lat === 'number' && typeof anchorPlace.lng === 'number') {
+      return [...HK_LRT_STATIONS]
+        .map((s) => ({
+          station: s,
+          dist: haversineMeters(anchorPlace.lat!, anchorPlace.lng!, s.lat, s.lon),
+        }))
+        .filter((x) => x.dist <= 1500)
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, 6)
+        .map((x) => x.station);
+    }
+    return HK_LRT_STATIONS.filter((s) => anchorText.includes(s.nameTc)).slice(0, 6);
+  }, [anchorPlace.lat, anchorPlace.lng, anchorText]);
+
+  const tramMatches = useMemo(() => {
+    if (typeof anchorPlace.lat === 'number' && typeof anchorPlace.lng === 'number') {
+      return [...HK_TRAM_STOPS]
+        .map((s) => ({
+          stop: s,
+          dist: haversineMeters(anchorPlace.lat!, anchorPlace.lng!, s.lat, s.lon),
+        }))
+        .filter((x) => x.dist <= 1000)
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, 6)
+        .map((x) => x.stop);
+    }
+    return HK_TRAM_STOPS.filter((s) => anchorText.includes(s.nameTc)).slice(0, 6);
+  }, [anchorPlace.lat, anchorPlace.lng, anchorText]);
+
+  useEffect(() => {
+    if (!open || activeMode !== 'mtr') return;
+    const match = mtrMatches[selectedMtrIdx];
+    if (!match) {
+      setMtrStatus('unavailable');
+      setMtrSlots([]);
+      return;
+    }
+    let cancelled = false;
+    setMtrStatus('loading');
+    fetchMtrNextTrains(match.lineCode, match.staCode, 'all')
+      .then((res) => {
+        if (cancelled) return;
+        setMtrSlots(res.slots.slice(0, 4));
+        setMtrStatus(res.ok && res.slots.length > 0 ? 'live' : 'unavailable');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setMtrSlots([]);
+        setMtrStatus('unavailable');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeMode, mtrMatches, selectedMtrIdx]);
+
+  useEffect(() => {
+    if (!open || activeMode !== 'lrt') return;
+    const targetId = selectedLrtId || lrtMatches[0]?.id || '';
+    if (!targetId) {
+      setLrtStatus('unavailable');
+      setLrtResult(null);
+      return;
+    }
+    let cancelled = false;
+    setLrtStatus('loading');
+    fetchLrtNextTrains(targetId)
+      .then((res) => {
+        if (cancelled) return;
+        setLrtResult(res);
+        setLrtStatus(res.ok && res.slots.length > 0 ? 'live' : 'unavailable');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLrtResult(null);
+        setLrtStatus('unavailable');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeMode, lrtMatches, selectedLrtId]);
+
+  if (!open || !segment) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="選擇交通工具與路線"
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 70,
+        display: 'flex',
+        alignItems: 'flex-end',
+        justifyContent: 'center',
+        background: 'rgba(0,0,0,0.68)',
+        padding: 12,
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: '100%',
+          maxWidth: 560,
+          maxHeight: '82vh',
+          overflowY: 'auto',
+          border: `3px solid ${INK}`,
+          background: CREAM,
+          color: INK,
+          boxShadow: '6px 6px 0 #000',
+          padding: 16,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div>
+            <div style={{ fontSize: 17, fontWeight: 900 }}>切換交通工具／路線</div>
+            <div style={{ fontSize: 12, color: '#475569' }}>
+              {segment.from.title} → {destination.title}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="關閉選單"
+            onClick={onClose}
+            style={{
+              border: `2px solid ${INK}`,
+              background: '#fff',
+              color: INK,
+              fontWeight: 900,
+              padding: '4px 10px',
+              cursor: 'pointer',
+            }}
+          >
+            關閉
+          </button>
+        </div>
+
+        {/* 6 種交通模式切換 */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+            gap: 8,
+          }}
+        >
+          {TRANSIT_MODE_OPTIONS.map((opt) => {
+            const active = activeMode === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  setActiveMode(opt.key);
+                  onSelectMode(segment.id, opt.key);
+                  if (opt.key === 'walk') onClose();
+                }}
+                style={{
+                  border: `2px solid ${active ? ORANGE : INK}`,
+                  background: active ? opt.color : '#fff',
+                  color: active ? '#fff' : INK,
+                  boxShadow: active ? `3px 3px 0 ${INK}` : '2px 2px 0 rgba(0,0,0,0.18)',
+                  fontWeight: 800,
+                  fontSize: 13,
+                  padding: '8px 6px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 22,
+                    height: 22,
+                    border: `2px solid ${INK}`,
+                    background: opt.color,
+                    color: '#fff',
+                    fontSize: 12,
+                    fontWeight: 900,
+                  }}
+                >
+                  {opt.badge}
+                </span>
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 同站候選路線 / 誠實狀態 */}
+        <div
+          style={{
+            border: `2px solid ${INK}`,
+            background: '#fff',
+            padding: 12,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          {activeMode === 'bus' && (
+            <>
+              <div style={{ fontWeight: 900, fontSize: 14 }}>同站候選巴士路線（500m 內）</div>
+              {busState === 'loading' && (
+                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>載入中…</div>
+              )}
+              {busState === 'unavailable' && (
+                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                  暫無此交通工具路線或即時 ETA
+                </div>
+              )}
+              {busState === 'idle' && busRows.length === 0 && (
+                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                  暫無此交通工具路線（開始行程後會自動查詢附近實時班次）
+                </div>
+              )}
+              {busRows.map((row) => {
+                const selected = segment.busRoute === row.route && segment.busStopId === row.stopId;
+                return (
+                  <button
+                    key={row.key}
+                    type="button"
+                    onClick={() => {
+                      onSelectBusRow(segment.id, row);
+                      onClose();
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      border: `2px solid ${selected ? ORANGE : INK}`,
+                      background: selected ? '#ffedd5' : '#fff',
+                      padding: '8px 10px',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 900, fontSize: 14, color: INK }}>
+                        {row.route} {row.isDirectMatch ? '・直達目的地附近' : ''}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#64748b' }}>
+                        {row.stopNameTc}（約 {Math.round(row.distanceMeters)}m）
+                      </div>
+                    </div>
+                    <div style={{ fontWeight: 800, fontSize: 12, color: selected ? ORANGE : '#1d4ed8', whiteSpace: 'nowrap' }}>
+                      {row.slots.length > 0
+                        ? `${row.slots[0].minutesAway} 分`
+                        : row.statusText || '暫無班次'}
+                    </div>
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {activeMode === 'mtr' && (
+            <>
+              <div style={{ fontWeight: 900, fontSize: 14 }}>港鐵車站與即時班次</div>
+              {mtrMatches.length === 0 ? (
+                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                  暫無此交通工具路線（此地點未配對到港鐵站）
+                </div>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {mtrMatches.map((m, i) => {
+                      const active = i === selectedMtrIdx;
+                      return (
+                        <button
+                          key={`${m.lineCode}-${m.staCode}`}
+                          type="button"
+                          onClick={() => setSelectedMtrIdx(i)}
+                          style={{
+                            border: `2px solid ${active ? ORANGE : INK}`,
+                            background: active ? m.lineColor : '#fff',
+                            color: active ? '#fff' : INK,
+                            fontSize: 12,
+                            fontWeight: 800,
+                            padding: '4px 8px',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {m.lineName}・{m.staName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {mtrStatus === 'loading' && (
+                    <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>載入即時班次…</div>
+                  )}
+                  {mtrStatus === 'unavailable' && (
+                    <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                      暫無即時 ETA（請稍後重試）
+                    </div>
+                  )}
+                  {mtrStatus === 'live' && mtrSlots.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {mtrSlots.map((s, idx) => (
+                        <span
+                          key={idx}
+                          style={{
+                            border: `2px solid ${INK}`,
+                            background: '#fee2e2',
+                            color: INK,
+                            fontSize: 12,
+                            fontWeight: 800,
+                            padding: '4px 8px',
+                          }}
+                        >
+                          {s.hm}（{s.minutesAway} 分）{s.destLabel ? ` → ${s.destLabel}` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {mtrMatches[selectedMtrIdx] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const m = mtrMatches[selectedMtrIdx];
+                        onSelectMtrStation(segment.id, m.lineCode, m.lineName, m.staCode, m.staName);
+                        onClose();
+                      }}
+                      style={{
+                        border: `2px solid ${INK}`,
+                        background: '#b91c1c',
+                        color: '#fff',
+                        fontWeight: 900,
+                        padding: '8px 12px',
+                        cursor: 'pointer',
+                        marginTop: 4,
+                      }}
+                    >
+                      套用 {mtrMatches[selectedMtrIdx].lineName}（{mtrMatches[selectedMtrIdx].staName}）
+                    </button>
+                  )}
+                </>
+              )}
+            </>
+          )}
+
+          {activeMode === 'lrt' && (
+            <>
+              <div style={{ fontWeight: 900, fontSize: 14 }}>附近輕鐵站與即時班次</div>
+              {lrtMatches.length === 0 ? (
+                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                  暫無此交通工具路線（附近 1.5km 內未有輕鐵站）
+                </div>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {lrtMatches.map((st) => {
+                      const active = (selectedLrtId || lrtMatches[0]?.id) === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setSelectedLrtId(st.id)}
+                          style={{
+                            border: `2px solid ${active ? ORANGE : INK}`,
+                            background: active ? '#7c3aed' : '#fff',
+                            color: active ? '#fff' : INK,
+                            fontSize: 12,
+                            fontWeight: 800,
+                            padding: '4px 8px',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {st.nameTc}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {lrtStatus === 'loading' && (
+                    <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>載入即時班次…</div>
+                  )}
+                  {lrtStatus === 'unavailable' && (
+                    <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                      暫無即時輕鐵班次
+                    </div>
+                  )}
+                  {lrtStatus === 'live' && lrtResult && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {lrtResult.slots.slice(0, 4).map((s, idx) => (
+                        <div key={idx} style={{ fontSize: 12, fontWeight: 800, color: INK }}>
+                          {s.platform ? `${s.platform} ` : ''}
+                          {s.destLabel || ''} · {s.hm}（{s.minutesAway} 分）
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const st = lrtMatches.find((x) => x.id === (selectedLrtId || lrtMatches[0]?.id)) || lrtMatches[0];
+                      if (st) onSelectLrtStation(segment.id, st.id, st.nameTc);
+                      onClose();
+                    }}
+                    style={{
+                      border: `2px solid ${INK}`,
+                      background: '#7c3aed',
+                      color: '#fff',
+                      fontWeight: 900,
+                      padding: '8px 12px',
+                      cursor: 'pointer',
+                      marginTop: 4,
+                    }}
+                  >
+                    套用輕鐵
+                  </button>
+                </>
+              )}
+            </>
+          )}
+
+          {activeMode === 'tram' && (
+            <>
+              <div style={{ fontWeight: 900, fontSize: 14 }}>電車站（參考班次）</div>
+              <div style={{ fontSize: 12, color: '#b45309', fontWeight: 700 }}>
+                資料說明：電車未接入即時 ETA API，以下為參考班次站點，不提供假到站分鐘。
+              </div>
+              {tramMatches.length === 0 ? (
+                <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                  暫無此交通工具路線（附近 1km 內未有電車站）
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {tramMatches.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectTramStop(segment.id, st.nameTc);
+                        onClose();
+                      }}
+                      style={{
+                        border: `2px solid ${INK}`,
+                        background: '#ecfdf5',
+                        color: INK,
+                        fontSize: 12,
+                        fontWeight: 800,
+                        padding: '6px 10px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {st.nameTc}（參考班次）
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {activeMode === 'ferry' && (
+            <>
+              <div style={{ fontWeight: 900, fontSize: 14 }}>渡輪（參考班次）</div>
+              <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
+                暫無此交通工具路線（渡輪未接入即時 ETA API，僅預留參考班次介面）
+              </div>
+            </>
+          )}
+
+          {activeMode === 'walk' && (
+            <div style={{ fontSize: 13, color: '#0f766e', fontWeight: 700 }}>
+              已切換為步行模式。
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface StationArrivalBoardProps {
+  onBack: () => void;
+}
+
+export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack }) => {
+  const [mode, setMode] = useState<Exclude<TransitModeKey, 'walk'>>('mtr');
+  const [mtrLineCode, setMtrLineCode] = useState(HK_MTR_LINES[0]?.code || 'TWL');
+  const [mtrStaCode, setMtrStaCode] = useState(HK_MTR_LINES[0]?.stations[0]?.code || 'CEN');
+  const [mtrSlots, setMtrSlots] = useState<Array<{ hm: string; minutesAway: number; destLabel?: string; platform?: string }>>([]);
+  const [lrtStaId, setLrtStaId] = useState(HK_LRT_STATIONS[0]?.id || '');
+  const [lrtResult, setLrtResult] = useState<LrtStationScheduleResult | null>(null);
+  const [busQuery, setBusQuery] = useState('旺角');
+  const [busCenter, setBusCenter] = useState<{ name: string; lat: number; lng: number }>({
+    name: '旺角',
+    lat: 22.3193,
+    lng: 114.1694,
+  });
+  const [busRows, setBusRows] = useState<NearbyBusBoardRow[]>([]);
+  const [tramQuery, setTramQuery] = useState('');
+  const [status, setStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
+  const [tick, setTick] = useState(0);
+
+  const selectedMtrLine = useMemo(
+    () => HK_MTR_LINES.find((l) => l.code === mtrLineCode) || HK_MTR_LINES[0],
+    [mtrLineCode]
+  );
+
+  const busCandidates = useMemo(
+    () => (busQuery.trim() ? searchLocalHkLocationCandidates(busQuery, 6).filter((c) => typeof c.lat === 'number' && typeof c.lng === 'number') : []),
+    [busQuery]
+  );
+
+  const filteredTramStops = useMemo(() => {
+    const q = tramQuery.trim();
+    return (q ? HK_TRAM_STOPS.filter((s) => s.nameTc.includes(q)) : HK_TRAM_STOPS).slice(0, 12);
+  }, [tramQuery]);
+
+  useEffect(() => {
+    if (mode === 'tram' || mode === 'ferry') {
+      setStatus('unavailable');
+      return;
+    }
+    let cancelled = false;
+    setStatus('loading');
+    if (mode === 'mtr') {
+      fetchMtrNextTrains(mtrLineCode, mtrStaCode, 'all')
+        .then((res) => {
+          if (cancelled) return;
+          setMtrSlots(res.slots);
+          setStatus(res.ok && res.slots.length > 0 ? 'live' : 'unavailable');
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setMtrSlots([]);
+            setStatus('unavailable');
+          }
+        });
+    } else if (mode === 'lrt') {
+      fetchLrtNextTrains(lrtStaId)
+        .then((res) => {
+          if (cancelled) return;
+          setLrtResult(res);
+          setStatus(res.ok && res.slots.length > 0 ? 'live' : 'unavailable');
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setLrtResult(null);
+            setStatus('unavailable');
+          }
+        });
+    } else if (mode === 'bus') {
+      fetchNearbyBusBoardRoutes(busCenter.lat, busCenter.lng, new Date(), {
+        radiusMeters: 400,
+        maxStops: 6,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setBusRows(res.rows || []);
+          setStatus(res.rows && res.rows.length > 0 ? 'live' : 'unavailable');
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setBusRows([]);
+            setStatus('unavailable');
+          }
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, mtrLineCode, mtrStaCode, lrtStaId, busCenter.lat, busCenter.lng, tick]);
+
+  const handlePickBusCandidate = (c: HkLocationCandidate) => {
+    if (typeof c.lat === 'number' && typeof c.lng === 'number') {
+      setBusCenter({ name: c.name, lat: c.lat, lng: c.lng });
+      setBusQuery(c.name);
+    }
+  };
+
+  return (
+    <section
+      aria-label="到站看板"
+      style={{
+        border: `2px solid ${INK}`,
+        background: CREAM,
+        color: INK,
+        boxShadow: '4px 4px 0 #000',
+        padding: 14,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <button
+          type="button"
+          onClick={onBack}
+          style={{
+            border: `2px solid ${INK}`,
+            background: '#fff',
+            color: INK,
+            boxShadow: `2px 2px 0 ${INK}`,
+            fontWeight: 900,
+            fontSize: 13,
+            padding: '6px 10px',
+            cursor: 'pointer',
+          }}
+        >
+          ← 返回
+        </button>
+        <div style={{ fontWeight: 900, fontSize: 17 }}>到站看板（免填起終點）</div>
+        <button
+          type="button"
+          onClick={() => setTick((v) => v + 1)}
+          style={{
+            border: `2px solid ${INK}`,
+            background: '#fff',
+            color: INK,
+            fontWeight: 800,
+            fontSize: 12,
+            padding: '6px 10px',
+            cursor: 'pointer',
+          }}
+        >
+          重新整理
+        </button>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 6 }}>
+        {TRANSIT_MODE_OPTIONS.filter((o) => o.key !== 'walk').map((opt) => {
+          const active = mode === opt.key;
+          return (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setMode(opt.key as Exclude<TransitModeKey, 'walk'>)}
+              style={{
+                border: `2px solid ${active ? ORANGE : INK}`,
+                background: active ? opt.color : '#fff',
+                color: active ? '#fff' : INK,
+                fontWeight: 800,
+                fontSize: 12,
+                padding: '7px 4px',
+                cursor: 'pointer',
+              }}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {mode === 'mtr' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <select
+              aria-label="選擇港鐵路線"
+              value={mtrLineCode}
+              onChange={(e) => {
+                const code = e.target.value;
+                setMtrLineCode(code);
+                const line = HK_MTR_LINES.find((l) => l.code === code);
+                if (line?.stations[0]) setMtrStaCode(line.stations[0].code);
+              }}
+              style={{ flex: 1, border: `2px solid ${INK}`, background: '#fff', padding: '7px 8px', fontWeight: 700 }}
+            >
+              {HK_MTR_LINES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.nameTc}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="選擇港鐵車站"
+              value={mtrStaCode}
+              onChange={(e) => setMtrStaCode(e.target.value)}
+              style={{ flex: 1, border: `2px solid ${INK}`, background: '#fff', padding: '7px 8px', fontWeight: 700 }}
+            >
+              {selectedMtrLine.stations.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.nameTc}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10 }}>
+            {status === 'loading' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>載入即時 ETA…</div>}
+            {status === 'unavailable' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>暫無實時班次</div>}
+            {status === 'live' && mtrSlots.slice(0, 8).map((s, i) => (
+              <div
+                key={i}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  padding: '6px 0',
+                  borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
+                  fontSize: 13,
+                  fontWeight: 800,
+                }}
+              >
+                <span>
+                  {s.platform ? `${s.platform} ` : ''}往 {s.destLabel || '—'}
+                </span>
+                <span style={{ color: '#b91c1c' }}>
+                  {s.hm}（{s.minutesAway} 分）
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mode === 'lrt' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <select
+            aria-label="選擇輕鐵站"
+            value={lrtStaId}
+            onChange={(e) => setLrtStaId(e.target.value)}
+            style={{ border: `2px solid ${INK}`, background: '#fff', padding: '7px 8px', fontWeight: 700 }}
+          >
+            {HK_LRT_STATIONS.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.nameTc}
+              </option>
+            ))}
+          </select>
+          <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10 }}>
+            {status === 'loading' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>載入即時 ETA…</div>}
+            {status === 'unavailable' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>暫無實時班次</div>}
+            {status === 'live' && lrtResult?.slots.slice(0, 8).map((s, i) => (
+              <div
+                key={i}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  padding: '6px 0',
+                  borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
+                  fontSize: 13,
+                  fontWeight: 800,
+                }}
+              >
+                <span>
+                  {s.platform ? `${s.platform} ` : ''}
+                  {s.destLabel || '—'}
+                </span>
+                <span style={{ color: '#7c3aed' }}>
+                  {s.hm}（{s.minutesAway} 分）
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mode === 'bus' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <input
+            type="text"
+            value={busQuery}
+            onChange={(e) => setBusQuery(e.target.value)}
+            placeholder="輸入香港地點／車站名（例如：旺角、中環）"
+            style={{ border: `2px solid ${INK}`, background: '#fff', padding: '7px 10px', fontWeight: 700 }}
+          />
+          {busCandidates.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {busCandidates.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => handlePickBusCandidate(c)}
+                  style={{
+                    border: `2px solid ${busCenter.name === c.name ? ORANGE : INK}`,
+                    background: busCenter.name === c.name ? '#ffedd5' : '#fff',
+                    color: INK,
+                    fontSize: 12,
+                    fontWeight: 800,
+                    padding: '4px 8px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {c.name}
+                </button>
+              ))}
+            </div>
+          )}
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>
+            目前顯示：{busCenter.name} 附近 400m 巴士實時 ETA
+          </div>
+          <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {status === 'loading' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>載入即時 ETA…</div>}
+            {status === 'unavailable' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>暫無附近巴士實時班次</div>}
+            {status === 'live' && busRows.slice(0, 10).map((row) => (
+              <div
+                key={row.key}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '6px 0',
+                  borderBottom: '1px solid #e2e8f0',
+                  fontSize: 13,
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <strong style={{ color: '#1d4ed8' }}>{row.route}</strong>{' '}
+                  <span style={{ fontWeight: 700 }}>{row.stopNameTc}</span>
+                </div>
+                <span style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>
+                  {row.slots.length > 0
+                    ? row.slots.slice(0, 2).map((s) => `${s.minutesAway}分`).join(' / ')
+                    : row.statusText || '暫無班次'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mode === 'tram' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#b45309' }}>
+            參考班次：香港電車未接入即時 ETA API，僅列出站點作參考，不提供假到站時間。
+          </div>
+          <input
+            type="text"
+            value={tramQuery}
+            onChange={(e) => setTramQuery(e.target.value)}
+            placeholder="篩選電車站名（例如：銅鑼灣、中環）"
+            style={{ border: `2px solid ${INK}`, background: '#fff', padding: '7px 10px', fontWeight: 700 }}
+          />
+          <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {filteredTramStops.map((s) => (
+              <span
+                key={s.id}
+                style={{
+                  border: `2px solid ${INK}`,
+                  background: '#ecfdf5',
+                  padding: '4px 8px',
+                  fontSize: 12,
+                  fontWeight: 800,
+                }}
+              >
+                {s.nameTc}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mode === 'ferry' && (
+        <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 12, fontSize: 13, fontWeight: 700, color: '#64748b' }}>
+          渡輪參考班次：暫未接入即時數據 API（unavailable），敬請留意官方碼頭班次表。
+        </div>
+      )}
+    </section>
+  );
+};

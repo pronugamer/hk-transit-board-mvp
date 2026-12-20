@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDownUp, ExternalLink, MapPin, RefreshCw, Search } from 'lucide-react';
 import {
   searchLocalHkLocationCandidates,
@@ -18,8 +18,15 @@ import {
   type TripPlace,
   type TripSegment,
 } from './utils/tripBoard';
+import {
+  SegmentModePickerSheet,
+  StationArrivalBoard,
+  TRANSIT_MODE_META,
+  resolveSegmentTransitMode,
+  type TransitModeKey,
+} from './components/TransitBoardExtras';
 
-type Screen = 'setup' | 'live';
+type Screen = 'setup' | 'custom' | 'live';
 type SameStopState = 'idle' | 'loading' | 'live' | 'unavailable';
 
 const DEFAULT_ORIGIN: TripPlace = {
@@ -150,6 +157,8 @@ export const App: React.FC = () => {
     defaultSegmentsForMode('transit', DEFAULT_ORIGIN, DEFAULT_DEST)
   );
   const [screen, setScreen] = useState<Screen>('setup');
+  const [arrivalBoardOpen, setArrivalBoardOpen] = useState(false);
+  const [modePickerSegmentId, setModePickerSegmentId] = useState<string | null>(null);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [sameStopState, setSameStopState] = useState<SameStopState>('idle');
   const [sameStopRows, setSameStopRows] = useState<NearbyBusBoardRow[]>([]);
@@ -158,6 +167,10 @@ export const App: React.FC = () => {
 
   const totals = useMemo(() => tripTotals(segments), [segments]);
   const currentSeg = segments[currentIdx];
+  const modePickerSegment = useMemo(
+    () => segments.find((s) => s.id === modePickerSegmentId) ?? null,
+    [segments, modePickerSegmentId]
+  );
 
   const swapEndpoints = () => {
     setOrigin(destination);
@@ -247,17 +260,64 @@ export const App: React.FC = () => {
     };
   }, [screen, currentSeg?.busOperator, currentSeg?.busRoute, currentSeg?.busStopId, currentSeg?.busBound, refreshTick]);
 
-  const switchToRow = (row: NearbyBusBoardRow) => {
+  const handleSelectSegmentMode = useCallback((segmentId: string, mode: TransitModeKey) => {
     setSegments((prev) =>
-      prev.map((seg, i) =>
-        i === currentIdx
+      prev.map((seg) => {
+        if (seg.id !== segmentId) return seg;
+        if (mode === 'walk') {
+          return {
+            ...seg,
+            kind: 'walk',
+            transitMode: 'walk',
+            label: '步行',
+            busOperator: undefined,
+            busRoute: undefined,
+            busBound: undefined,
+            busStopId: undefined,
+            mtrLine: undefined,
+            mtrStation: undefined,
+          };
+        }
+        return {
+          ...seg,
+          kind: 'transit',
+          transitMode: mode,
+          label:
+            mode === 'ferry'
+              ? '渡輪（參考班次）'
+              : mode === 'tram'
+                ? '電車（參考班次）'
+                : mode === 'lrt'
+                  ? '輕鐵'
+                  : mode === 'mtr'
+                    ? '港鐵'
+                    : '暫未指定路線',
+          busOperator: mode === 'bus' ? seg.busOperator : undefined,
+          busRoute: mode === 'bus' ? seg.busRoute : undefined,
+          busBound: mode === 'bus' ? seg.busBound : undefined,
+          busStopId: mode === 'bus' ? seg.busStopId : undefined,
+          mtrLine: mode === 'mtr' ? seg.mtrLine : undefined,
+          mtrStation: mode === 'mtr' ? seg.mtrStation : undefined,
+        };
+      })
+    );
+  }, []);
+
+  const switchToRowForSegment = useCallback((segmentId: string, row: NearbyBusBoardRow) => {
+    setSegments((prev) =>
+      prev.map((seg) =>
+        seg.id === segmentId
           ? {
               ...seg,
+              kind: 'transit',
+              transitMode: 'bus',
               label: `${row.route} 巴士`,
               busOperator: row.operator,
               busRoute: row.route,
               busBound: row.bound,
               busStopId: row.stopId,
+              mtrLine: undefined,
+              mtrStation: undefined,
               from: {
                 ...seg.from,
                 actualLocation: row.stopNameTc,
@@ -270,142 +330,349 @@ export const App: React.FC = () => {
           : seg
       )
     );
-  };
+  }, []);
+
+  const handleSelectMtrForSegment = useCallback(
+    (segmentId: string, lineCode: string, lineName: string, staCode: string, staName: string) => {
+      setSegments((prev) =>
+        prev.map((seg) =>
+          seg.id === segmentId
+            ? {
+                ...seg,
+                kind: 'transit',
+                transitMode: 'mtr',
+                label: `${lineName}（${staName}）`,
+                mtrLine: lineCode,
+                mtrStation: staCode,
+                busOperator: undefined,
+                busRoute: undefined,
+                busBound: undefined,
+                busStopId: undefined,
+              }
+            : seg
+        )
+      );
+    },
+    []
+  );
+
+  const handleSelectLrtForSegment = useCallback(
+    (segmentId: string, _stationId: string, stationName: string) => {
+      setSegments((prev) =>
+        prev.map((seg) =>
+          seg.id === segmentId
+            ? {
+                ...seg,
+                kind: 'transit',
+                transitMode: 'lrt',
+                label: `輕鐵（${stationName}）`,
+                busOperator: undefined,
+                busRoute: undefined,
+                busBound: undefined,
+                busStopId: undefined,
+                mtrLine: undefined,
+                mtrStation: undefined,
+              }
+            : seg
+        )
+      );
+    },
+    []
+  );
+
+  const handleSelectTramForSegment = useCallback((segmentId: string, stopName: string) => {
+    setSegments((prev) =>
+      prev.map((seg) =>
+        seg.id === segmentId
+          ? {
+              ...seg,
+              kind: 'transit',
+              transitMode: 'tram',
+              label: `電車（${stopName}・參考班次）`,
+              busOperator: undefined,
+              busRoute: undefined,
+              busBound: undefined,
+              busStopId: undefined,
+              mtrLine: undefined,
+              mtrStation: undefined,
+            }
+          : seg
+      )
+    );
+  }, []);
 
   return (
     <div className="board-shell">
-      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 900 }}>香港行程看板 MVP</h1>
-          <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
-            公開即時 ETA（九巴／城巴／港鐵／輕鐵）· 冇數據誠實標示 unavailable
+      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {screen === 'live' && !arrivalBoardOpen ? (
+            <button type="button" className="btn" onClick={() => setScreen('setup')}>
+              ← 返回
+            </button>
+          ) : null}
+          <div>
+            <h1 style={{ margin: 0, fontSize: 21, fontWeight: 900 }}>
+              {arrivalBoardOpen ? '到站看板' : screen === 'live' ? '行程進行中' : '香港行程看板 MVP'}
+            </h1>
+            <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
+              公開即時 ETA（九巴／城巴／港鐵／輕鐵）· 冇數據誠實標示 unavailable
+            </div>
           </div>
         </div>
-        {screen === 'live' ? (
-          <button type="button" className="btn" onClick={() => setScreen('setup')}>
-            返回設定
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className={`btn${arrivalBoardOpen ? ' btn-primary' : ''}`}
+          style={!arrivalBoardOpen ? { background: '#fde68a' } : undefined}
+          onClick={() => setArrivalBoardOpen((v) => !v)}
+        >
+          到站看板
+        </button>
       </header>
 
-      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-          <PlaceSearchInput label="起點" value={origin} onSelect={setOrigin} />
-          <button type="button" className="btn" onClick={swapEndpoints} aria-label="對調起點與目的地">
-            <ArrowDownUp size={16} />
-          </button>
-          <PlaceSearchInput label="目的地" value={destination} onSelect={setDestination} />
-        </div>
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <div className="muted" style={{ fontWeight: 700 }}>
-            預計總時間：{totals.minutes} 分鐘 · 車費：
-            {totals.hasUnknownFare
-              ? totals.fare > 0
-                ? `${formatFare(totals.fare)} 起（部分未知）`
-                : '未知'
-              : `${totals.hasEstimatedFare ? '約 ' : ''}${formatFare(totals.fare)}`}
-          </div>
-          {screen === 'setup' ? (
-            <button type="button" className="btn btn-primary" onClick={() => setScreen('live')}>
-              開始進行中看板 →
-            </button>
-          ) : (
-            <button type="button" className="btn" onClick={() => setRefreshTick((v) => v + 1)}>
-              <RefreshCw size={14} /> 重新整理班次
-            </button>
-          )}
-        </div>
-      </section>
-
-      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900 }}>分段行程</h2>
-        {segments.map((seg, idx) => {
-          const meta = TRIP_SEGMENT_KIND_META[seg.kind];
-          const fare = segmentFare(seg);
-          const isCurrent = screen === 'live' && idx === currentIdx;
-          const isDone = screen === 'live' && idx < currentIdx;
-          return (
-            <div
-              key={seg.id}
-              className={`seg-row${isCurrent ? ' active' : ''}${isDone ? ' done' : ''}`}
-              onClick={() => screen === 'live' && setCurrentIdx(idx)}
-              style={{ cursor: screen === 'live' ? 'pointer' : 'default' }}
-            >
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span className="badge" style={{ background: meta.accent, color: '#fff' }}>
-                    {meta.label}
-                  </span>
-                  <strong style={{ fontSize: 14 }}>
-                    {seg.label || '暫未指定路線'}
-                  </strong>
-                  {isDone && <span className="muted">✓ 完成</span>}
-                  {isCurrent && <span style={{ fontSize: 11, fontWeight: 800, color: '#c2410c' }}>進行中</span>}
-                </div>
-                <div className="muted" style={{ marginTop: 4 }}>
-                  {seg.from.title} → {seg.to.title} · {seg.minutes} 分鐘 ·{' '}
-                  {fare.known ? (fare.amount === null ? '免費' : `HK$${fare.amount}`) : '車費未知'}
-                </div>
-                {isCurrent && selectedEtaText && (
-                  <div style={{ fontSize: 12, fontWeight: 800, color: '#0369a1', marginTop: 4 }}>
-                    實時班次：{selectedEtaText}
-                  </div>
-                )}
-              </div>
-              {screen === 'live' && isCurrent && idx < segments.length - 1 && (
+      {arrivalBoardOpen ? (
+        <StationArrivalBoard onBack={() => setArrivalBoardOpen(false)} />
+      ) : (
+        <>
+          {screen !== 'live' && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }} role="group" aria-label="模式">
                 <button
                   type="button"
                   className="btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCurrentIdx(idx + 1);
+                  style={{
+                    background: screen === 'setup' ? '#fdf3d8' : '#2b3358',
+                    color: screen === 'setup' ? '#141b34' : '#cbd5e1',
+                    borderColor: screen === 'setup' ? '#f97316' : '#141b34',
                   }}
+                  onClick={() => setScreen('setup')}
                 >
-                  下一段
+                  公共交通
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{
+                    background: screen === 'custom' ? '#fdf3d8' : '#2b3358',
+                    color: screen === 'custom' ? '#141b34' : '#cbd5e1',
+                    borderColor: screen === 'custom' ? '#f97316' : '#141b34',
+                  }}
+                  onClick={() => setScreen('custom')}
+                >
+                  自訂
+                </button>
+              </div>
+
+              {screen === 'setup' && (
+                <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                    <PlaceSearchInput label="起點" value={origin} onSelect={setOrigin} />
+                    <button type="button" className="btn" onClick={swapEndpoints} aria-label="對調起點與目的地">
+                      <ArrowDownUp size={16} />
+                    </button>
+                    <PlaceSearchInput label="目的地" value={destination} onSelect={setDestination} />
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+
+          <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900 }}>分段行程</h2>
+              {screen === 'live' && (
+                <button type="button" className="btn" onClick={() => setRefreshTick((v) => v + 1)}>
+                  <RefreshCw size={14} /> 重新整理
                 </button>
               )}
             </div>
-          );
-        })}
-      </section>
+            {segments.map((seg, idx) => {
+              const meta = TRIP_SEGMENT_KIND_META[seg.kind];
+              const modeKey = resolveSegmentTransitMode(seg);
+              const modeMeta = TRANSIT_MODE_META[modeKey];
+              const fare = segmentFare(seg);
+              const isCurrent = screen === 'live' && idx === currentIdx;
+              const isDone = screen === 'live' && idx < currentIdx;
+              return (
+                <div
+                  key={seg.id}
+                  className={`seg-row${isCurrent ? ' active' : ''}${isDone ? ' done' : ''}`}
+                  style={{ borderLeft: `8px solid ${modeMeta.color}` }}
+                >
+                  <button
+                    type="button"
+                    aria-label={`切換交通工具（目前：${modeMeta.label}）`}
+                    onClick={() => setModePickerSegmentId(seg.id)}
+                    style={{
+                      position: 'relative',
+                      width: 38,
+                      height: 38,
+                      flexShrink: 0,
+                      border: '2px solid #141b34',
+                      background: modeMeta.color,
+                      color: '#fff',
+                      fontWeight: 900,
+                      fontSize: 15,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>{modeMeta.badge}</span>
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        right: 1,
+                        bottom: 0,
+                        fontSize: 9,
+                        lineHeight: 1,
+                        fontWeight: 900,
+                      }}
+                    >
+                      ▾
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (screen === 'live' ? setCurrentIdx(idx) : setModePickerSegmentId(seg.id))}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      textAlign: 'left',
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 14, color: '#141b34' }}>
+                        {seg.label || meta.label || '暫未指定路線'}
+                      </strong>
+                      {isDone && <span className="muted">✓ 完成</span>}
+                      {isCurrent && <span style={{ fontSize: 11, fontWeight: 800, color: '#c2410c' }}>進行中</span>}
+                    </div>
+                    <div className="muted" style={{ marginTop: 4 }}>
+                      {seg.from.title} → {seg.to.title} · {seg.minutes} 分鐘 ·{' '}
+                      {fare.known ? (fare.amount === null ? '免費' : `HK$${fare.amount}`) : '車費未知'}
+                    </div>
+                    {isCurrent && selectedEtaText && (
+                      <div style={{ fontSize: 12, fontWeight: 800, color: '#0369a1', marginTop: 4 }}>
+                        實時班次：{selectedEtaText}
+                      </div>
+                    )}
+                  </button>
+                  {screen === 'live' && isCurrent && idx < segments.length - 1 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCurrentIdx(idx + 1);
+                      }}
+                    >
+                      下一段
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </section>
 
-      {screen === 'live' && currentSeg?.kind === 'transit' && (
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900 }}>同站多路線候選（500m 內）</h2>
-          {sameStopState === 'loading' && <div className="muted">正在查詢附近巴士站實時班次…</div>}
-          {sameStopState === 'unavailable' && (
-            <div className="muted">暫無同站實時班次（unavailable）</div>
+          {screen === 'live' && currentSeg?.kind === 'transit' && (
+            <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900 }}>同站多路線候選（500m 內）</h2>
+              {sameStopState === 'loading' && <div className="muted">正在查詢附近巴士站實時班次…</div>}
+              {sameStopState === 'unavailable' && (
+                <div className="muted">暫無同站實時班次（unavailable）</div>
+              )}
+              {sameStopState === 'live' &&
+                sameStopRows.slice(0, 8).map((row) => (
+                  <button
+                    key={row.key}
+                    type="button"
+                    className="seg-row"
+                    style={{ width: '100%', textAlign: 'left', cursor: 'pointer' }}
+                    onClick={() => currentSeg && switchToRowForSegment(currentSeg.id, row)}
+                  >
+                    <div>
+                      <strong style={{ fontSize: 14 }}>
+                        {row.route} {row.isDirectMatch ? '· 直達' : ''}
+                      </strong>
+                      <div className="muted">
+                        {row.stopNameTc}（約 {Math.round(row.distanceMeters)}m）
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'right', fontSize: 12, fontWeight: 800 }}>
+                      {row.slots.length > 0
+                        ? row.slots
+                            .slice(0, 2)
+                            .map((s) => (s.isImmediate ? '即將' : `${s.minutesAway}分`))
+                            .join(' / ')
+                        : row.statusText || '尾班已過'}
+                    </div>
+                  </button>
+                ))}
+            </section>
           )}
-          {sameStopState === 'live' &&
-            sameStopRows.slice(0, 8).map((row) => (
-              <button
-                key={row.key}
-                type="button"
-                className="seg-row"
-                style={{ width: '100%', textAlign: 'left', cursor: 'pointer' }}
-                onClick={() => switchToRow(row)}
+
+          {screen !== 'live' && (
+            <div
+              style={{
+                position: 'sticky',
+                bottom: 0,
+                zIndex: 30,
+                background: '#0b1026',
+                padding: '10px 0 12px',
+                borderTop: '2px solid rgba(255,255,255,0.16)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div
+                style={{
+                  border: '2px solid #141b34',
+                  background: '#fde68a',
+                  color: '#141b34',
+                  fontWeight: 800,
+                  fontSize: 14,
+                  textAlign: 'center',
+                  padding: '8px 10px',
+                }}
               >
-                <div>
-                  <strong style={{ fontSize: 14 }}>
-                    {row.route} {row.isDirectMatch ? '· 直達' : ''}
-                  </strong>
-                  <div className="muted">
-                    {row.stopNameTc}（約 {Math.round(row.distanceMeters)}m）
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right', fontSize: 12, fontWeight: 800 }}>
-                  {row.slots.length > 0
-                    ? row.slots
-                        .slice(0, 2)
-                        .map((s) => (s.isImmediate ? '即將' : `${s.minutesAway}分`))
-                        .join(' / ')
-                    : row.statusText || '尾班已過'}
-                </div>
+                預計總時間：{totals.minutes} 分鐘 · 車費：
+                {totals.hasUnknownFare
+                  ? totals.fare > 0
+                    ? `${formatFare(totals.fare)} 起（部分未知）`
+                    : '未知'
+                  : `${totals.hasEstimatedFare ? '約 ' : ''}${formatFare(totals.fare)}`}
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ width: '100%', padding: '12px 14px', fontSize: 16 }}
+                onClick={() => setScreen('live')}
+              >
+                ▶ 開始行程
               </button>
-            ))}
-        </section>
+            </div>
+          )}
+        </>
       )}
+
+      <SegmentModePickerSheet
+        open={modePickerSegment !== null}
+        segment={modePickerSegment}
+        origin={origin}
+        destination={destination}
+        busRows={sameStopRows}
+        busState={sameStopState}
+        onSelectMode={handleSelectSegmentMode}
+        onSelectBusRow={switchToRowForSegment}
+        onSelectMtrStation={handleSelectMtrForSegment}
+        onSelectLrtStation={handleSelectLrtForSegment}
+        onSelectTramStop={handleSelectTramForSegment}
+        onClose={() => setModePickerSegmentId(null)}
+      />
 
       <footer className="board-footer">
         <div>資料來源：香港政府開放數據 (data.gov.hk)，電車／渡輪為參考班次</div>

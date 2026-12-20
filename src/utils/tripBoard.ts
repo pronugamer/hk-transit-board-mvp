@@ -15,6 +15,8 @@ export interface TripPlace {
 export interface TripSegment {
   id: string;
   kind: TripSegmentKind;
+  /** 細分交通工具（用於圖示徽章與模式切換；不影響舊資料相容） */
+  transitMode?: 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
   /** 顯示名，例如「101 巴士過海」「的士」；空就用類型名。 */
   label: string;
   from: TripPlace;
