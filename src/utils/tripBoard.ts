@@ -365,3 +365,23 @@ export function resetSegmentForModeSwitch(
     to: cleanTo,
   };
 }
+
+/**
+ * 清理重複多出嚟嘅空白／未指定「公共交通」分段：
+ * 確保標準三段式行程（步行 → 交通 → 步行）唔會無故多出一格空嘅公共交通。
+ */
+export function sanitizeTripSegments(segments: TripSegment[]): TripSegment[] {
+  if (segments.length <= 1) return segments;
+  const isEmptyTransit = (s: TripSegment) =>
+    s.kind === 'transit' &&
+    !s.busRoute &&
+    !s.mtrLine &&
+    !s.routeId &&
+    (!s.label ||
+      s.label === '暫未指定路線' ||
+      s.label === '暫無直達路線' ||
+      s.label === '公共交通');
+  const hasRealTransit = segments.some((s) => s.kind === 'transit' && !isEmptyTransit(s));
+  if (!hasRealTransit) return segments;
+  return segments.filter((s) => !isEmptyTransit(s));
+}

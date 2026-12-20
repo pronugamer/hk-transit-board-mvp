@@ -15,6 +15,7 @@ import {
   defaultSegmentsForMode,
   formatFare,
   resetSegmentForModeSwitch,
+  sanitizeTripSegments,
   segmentFare,
   tripTotals,
   type TripPlace,
@@ -212,6 +213,15 @@ export const App: React.FC = () => {
 
   const totals = useMemo(() => tripTotals(segments), [segments]);
   const currentSeg = segments[currentIdx];
+  const boardTargetSeg = useMemo(() => {
+    if (!currentSeg) return null;
+    if (currentSeg.kind === 'transit') return currentSeg;
+    if (currentSeg.kind === 'walk') {
+      const next = segments[currentIdx + 1];
+      if (next && next.kind === 'transit') return next;
+    }
+    return null;
+  }, [currentSeg, segments, currentIdx]);
   const modePickerSegment = useMemo(
     () => segments.find((s) => s.id === modePickerSegmentId) ?? null,
     [segments, modePickerSegmentId]
@@ -239,18 +249,24 @@ export const App: React.FC = () => {
         )
       );
     } else {
-      setSegments(defaultSegmentsForMode('transit', origin, destination));
+      setSegments(sanitizeTripSegments(defaultSegmentsForMode('transit', origin, destination)));
     }
     setCurrentIdx(0);
   }, [origin, destination]);
 
   useEffect(() => {
-    if (screen !== 'live' || !currentSeg || currentSeg.kind !== 'transit') {
+    if (screen !== 'live' || !boardTargetSeg) {
       setSameStopRows([]);
       setSameStopState('idle');
       return;
     }
-    const anchor = resolveTransitSearchAnchor(segments, currentSeg.id, origin);
+    const anchor = boardTargetSeg.boardStop
+      ? {
+          title: boardTargetSeg.boardStop.name,
+          lat: boardTargetSeg.boardStop.lat,
+          lng: boardTargetSeg.boardStop.lng,
+        }
+      : resolveTransitSearchAnchor(segments, boardTargetSeg.id, origin);
 
     if (typeof anchor.lat !== 'number' || typeof anchor.lng !== 'number') {
       setSameStopRows([]);
@@ -282,10 +298,10 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [screen, currentSeg?.id, currentSeg?.kind, origin.lat, origin.lng, destination.lat, destination.lng, refreshTick]);
+  }, [screen, boardTargetSeg?.id, boardTargetSeg?.boardStop?.id, origin.lat, origin.lng, destination.lat, destination.lng, refreshTick]);
 
   useEffect(() => {
-    if (screen !== 'live' || !currentSeg?.busRoute || !currentSeg.busOperator) {
+    if (screen !== 'live' || !boardTargetSeg?.busRoute || !boardTargetSeg.busOperator) {
       setSelectedEtaText('');
       return;
     }
@@ -296,12 +312,13 @@ export const App: React.FC = () => {
         .map((s) => `${s.hm} (${s.isImmediate ? '即將到達' : `${s.minutesAway} 分鐘`})`)
         .join(' · ');
 
-    if (currentSeg.busStopId) {
+    const targetStopId = boardTargetSeg.boardStop?.id || boardTargetSeg.busStopId;
+    if (targetStopId) {
       fetchBusStopEta(
-        currentSeg.busOperator,
-        currentSeg.busStopId,
-        currentSeg.busRoute,
-        currentSeg.busBound ?? 'outbound'
+        boardTargetSeg.busOperator,
+        targetStopId,
+        boardTargetSeg.busRoute,
+        boardTargetSeg.busBound ?? 'outbound'
       )
         .then((res) => {
           if (cancelled) return;
@@ -312,9 +329,9 @@ export const App: React.FC = () => {
         });
     } else {
       resolveLiveBusRouteMeta({
-        operator: currentSeg.busOperator,
-        route: currentSeg.busRoute,
-        preferredBound: currentSeg.busBound,
+        operator: boardTargetSeg.busOperator,
+        route: boardTargetSeg.busRoute,
+        preferredBound: boardTargetSeg.busBound,
         originInfo: origin,
         destInfo: destination,
       })
@@ -333,7 +350,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [screen, currentSeg?.busOperator, currentSeg?.busRoute, currentSeg?.busStopId, currentSeg?.busBound, origin, destination, refreshTick]);
+  }, [screen, boardTargetSeg?.busOperator, boardTargetSeg?.busRoute, boardTargetSeg?.boardStop?.id, boardTargetSeg?.busStopId, boardTargetSeg?.busBound, origin, destination, refreshTick]);
 
   const handleSelectSegmentMode = useCallback((segmentId: string, mode: TransitModeKey) => {
     setSameStopRows([]);
@@ -765,15 +782,20 @@ export const App: React.FC = () => {
             })}
           </section>
 
-          {screen === 'live' && currentSeg?.kind === 'transit' && (
+          {screen === 'live' && boardTargetSeg && (
             <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900 }}>同站多路線候選（500m 內）</h2>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900 }}>
+                同站多路線候選
+                {currentSeg?.kind === 'walk'
+                  ? `（即將乘搭・${boardTargetSeg.boardStop?.name || boardTargetSeg.from.title}）`
+                  : '（500m 內）'}
+              </h2>
               {sameStopState === 'loading' && <div className="muted">正在查詢附近巴士站實時班次…</div>}
               {sameStopState === 'unavailable' && (
                 <div className="muted">暫無同站實時班次（unavailable）</div>
               )}
               {sameStopState === 'live' && (() => {
-                const activeRouteUpper = (currentSeg?.busRoute || '').trim().toUpperCase();
+                const activeRouteUpper = (boardTargetSeg?.busRoute || '').trim().toUpperCase();
                 const isActiveRow = (r: NearbyBusBoardRow) =>
                   Boolean(activeRouteUpper && r.route.toUpperCase() === activeRouteUpper);
                 const verifiedRows = sameStopRows.filter((r) => r.isDirectMatch || isActiveRow(r));
@@ -789,7 +811,7 @@ export const App: React.FC = () => {
                     type="button"
                     className="seg-row"
                     style={{ width: '100%', textAlign: 'left', cursor: 'pointer' }}
-                    onClick={() => currentSeg && switchToRowForSegment(currentSeg.id, row)}
+                    onClick={() => boardTargetSeg && switchToRowForSegment(boardTargetSeg.id, row)}
                   >
                     <div>
                       <strong style={{ fontSize: 14 }}>
