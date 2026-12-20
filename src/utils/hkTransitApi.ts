@@ -366,6 +366,26 @@ export type FetchJsonResult<T> =
   | { ok: true; data: T }
   | { ok: false; reason: FetchFailureReason };
 
+const MAX_CONCURRENT_API_REQUESTS = 4;
+let activeApiRequests = 0;
+const apiRequestQueue: Array<() => void> = [];
+
+async function withApiConcurrencyLimit<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeApiRequests >= MAX_CONCURRENT_API_REQUESTS) {
+    await new Promise<void>((resolve) => {
+      apiRequestQueue.push(resolve);
+    });
+  }
+  activeApiRequests += 1;
+  try {
+    return await fn();
+  } finally {
+    activeApiRequests = Math.max(0, activeApiRequests - 1);
+    const next = apiRequestQueue.shift();
+    if (next) next();
+  }
+}
+
 export async function fetchJsonWithTimeout<T>(
   url: string,
   timeoutMs = API_TIMEOUT_MS
@@ -373,34 +393,36 @@ export async function fetchJsonWithTimeout<T>(
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { ok: false, reason: 'offline' };
   }
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      signal: controller.signal,
-      cache: 'no-store',
-    });
-    if (!res.ok) {
+  return withApiConcurrencyLimit(async () => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        return { ok: false, reason: 'error' };
+      }
+      const rawText = await res.text();
+      if (!rawText.trim()) {
+        return { ok: false, reason: 'error' };
+      }
+      const json = JSON.parse(rawText) as T;
+      return { ok: true, data: json };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { ok: false, reason: 'timeout' };
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { ok: false, reason: 'offline' };
+      }
       return { ok: false, reason: 'error' };
+    } finally {
+      window.clearTimeout(timer);
     }
-    const rawText = await res.text();
-    if (!rawText.trim()) {
-      return { ok: false, reason: 'error' };
-    }
-    const json = JSON.parse(rawText) as T;
-    return { ok: true, data: json };
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      return { ok: false, reason: 'timeout' };
-    }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return { ok: false, reason: 'offline' };
-    }
-    return { ok: false, reason: 'error' };
-  } finally {
-    window.clearTimeout(timer);
-  }
+  });
 }
 
 function parseHmFromIsoOrSql(raw: string): { hm: string; date: Date } | null {
@@ -493,12 +515,13 @@ export async function fetchMtrNextTrains(
   const slots: UpcomingDepartureCapsule[] = rawTrains
     .filter((t) => t && t.valid !== 'N')
     .map((t) => {
+      // 港鐵倒數優先使用 time 欄位對本地時鐘計算，唔依賴靜態 ttnt
       const parsedTime = t.time ? parseHmFromIsoOrSql(t.time) : null;
       const numericTtnt = Number(t.ttnt);
-      const diffMins = Number.isFinite(numericTtnt)
-        ? Math.max(0, Math.round(numericTtnt))
-        : parsedTime
+      const diffMins = parsedTime
         ? Math.max(0, Math.round((parsedTime.date.getTime() - now.getTime()) / 60000))
+        : Number.isFinite(numericTtnt)
+        ? Math.max(0, Math.round(numericTtnt))
         : 0;
       const hm =
         parsedTime?.hm ||
@@ -516,6 +539,7 @@ export async function fetchMtrNextTrains(
         destLabel: destName ? `往${destName}` : undefined,
         isLiveApi: true,
         isDelay: t.isdelay === 'Y' || payload.isdelay === 'Y' || res.data?.isdelay === 'Y',
+        etaIso: parsedTime?.date.toISOString(),
       };
     })
     .sort((a, b) => a.minutesAway - b.minutesAway)
@@ -644,6 +668,7 @@ export async function fetchLrtNextTrains(
     special?: number;
     route_no?: string;
     stop?: number;
+    additionalInfo1?: string;
     routeRemarkChi2?: string;
   }
   interface RawLrtPlatform {
@@ -710,7 +735,10 @@ export async function fetchLrtNextTrains(
         estDate.getMinutes()
       ).padStart(2, '0')}`;
       const trainLength = Number(item.train_length || 1);
-      const remark = item.routeRemarkChi2?.trim() || undefined;
+      const remarkParts = [item.additionalInfo1?.trim(), item.routeRemarkChi2?.trim()].filter(
+        Boolean
+      ) as string[];
+      const remark = remarkParts.length > 0 ? remarkParts.join(' · ') : undefined;
       const slotItem: LrtPlatformRouteSlot = {
         routeNo,
         destTc,
@@ -732,8 +760,9 @@ export async function fetchLrtNextTrains(
         isImmediate: parsedTime.isArriving,
         platform: platId > 0 ? `${platId}號月台` : undefined,
         destLabel: `往${destTc}`,
-        remark: trainLength >= 2 ? '雙卡' : '單卡',
+        remark: [remark, trainLength >= 2 ? '雙卡' : '單卡'].filter(Boolean).join(' · '),
         isLiveApi: true,
+        etaIso: estDate.toISOString(),
       };
       flatSlots.push(capsule);
 
@@ -1365,6 +1394,36 @@ export function estimateStopSequenceRideMinutes(
   return fallbackMinutes;
 }
 
+const KMB_STOPS_LOCAL_CACHE_KEY = 'hk_kmb_stops_cache_v1';
+const KMB_STOPS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function readKmbStopsLocalCache(): { stops: HkOfflineStopCompact[]; isExpired: boolean } | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(KMB_STOPS_LOCAL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ts?: number; stops?: HkOfflineStopCompact[] };
+    if (!Array.isArray(parsed.stops) || parsed.stops.length === 0) return null;
+    const isExpired =
+      typeof parsed.ts !== 'number' || Date.now() - parsed.ts >= KMB_STOPS_CACHE_TTL_MS;
+    return { stops: parsed.stops, isExpired };
+  } catch {
+    return null;
+  }
+}
+
+function writeKmbStopsLocalCache(stops: HkOfflineStopCompact[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || stops.length === 0) return;
+    window.localStorage.setItem(
+      KMB_STOPS_LOCAL_CACHE_KEY,
+      JSON.stringify({ ts: Date.now(), stops })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 async function getAllKmbStopsWithCoords(): Promise<{
   stops: HkOfflineStopCompact[];
   offlineOrTimeout: boolean;
@@ -1381,8 +1440,14 @@ async function getAllKmbStopsWithCoords(): Promise<{
   if (cachedGlobalKmbStops && cachedGlobalKmbStops.length > 0) {
     return { stops: cachedGlobalKmbStops, offlineOrTimeout: false };
   }
+  // 7 日 localStorage 快取：未過期即開即搜；過期但離線／上游失敗時仍保留舊快取作 fallback
+  const localCached = readKmbStopsLocalCache();
+  if (localCached && !localCached.isExpired) {
+    cachedGlobalKmbStops = localCached.stops;
+    return { stops: localCached.stops, offlineOrTimeout: false };
+  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { stops: [], offlineOrTimeout: true };
+    return { stops: localCached?.stops || [], offlineOrTimeout: true };
   }
 
   if (!pendingGlobalKmbStopsPromise) {
@@ -1411,6 +1476,7 @@ async function getAllKmbStopsWithCoords(): Promise<{
       }
       if (parsed.length > 0) {
         cachedGlobalKmbStops = parsed;
+        writeKmbStopsLocalCache(parsed);
       }
       return parsed;
     })().finally(() => {
@@ -1419,6 +1485,13 @@ async function getAllKmbStopsWithCoords(): Promise<{
   }
 
   const fetched = await pendingGlobalKmbStopsPromise;
+  if (fetched.length === 0) {
+    const fallback = readKmbStopsLocalCache();
+    if (fallback && fallback.stops.length > 0) {
+      cachedGlobalKmbStops = fallback.stops;
+      return { stops: fallback.stops, offlineOrTimeout: true };
+    }
+  }
   return {
     stops: fetched,
     offlineOrTimeout: fetched.length === 0,
@@ -1644,6 +1717,7 @@ export async function fetchNearbyBusBoardRoutes(
           destLabel: group.destTc ? `往${group.destTc}` : undefined,
           remark: item.rmk_tc || undefined,
           isLiveApi: true,
+          etaIso: parsed.date.toISOString(),
         });
       }
 

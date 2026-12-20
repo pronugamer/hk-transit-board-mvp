@@ -26,7 +26,7 @@ export interface TripSegment {
   kind: TripSegmentKind;
   /** 細分交通工具（用於圖示徽章與模式切換；不影響舊資料相容） */
   transitMode?: 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
-  /** 統一路線識別碼（如 kmb-69M / mtr-TML / lrt-705） */
+  /** 統一路線識別碼（如 kmb-101 / mtr-TWL / lrt-610） */
   routeId?: string;
   /** 統一上落站結構（切換模式／路線時必須徹底清空，嚴禁跨模式殘留） */
   boardStop?: TripStopRef;
@@ -291,7 +291,7 @@ export function saveLastTripRoute(route: SavedTripRoute): void {
 
 /**
  * 切換交通模式時徹底重置上一模式／路線嘅所有站點與路線欄位，
- * 避免跨模式殘留（例如由巴士 69M 切去輕鐵時殘留「大窩口轉車站 -大窩口站」）。
+ * 避免跨模式殘留上一模式嘅落車站與路線。
  */
 export function resetSegmentForModeSwitch(
   seg: TripSegment,

@@ -33,6 +33,7 @@ import {
   StationArrivalBoard,
   StopPickerSheet,
   TRANSIT_MODE_META,
+  formatLiveCountdownLabel,
   resolveSegmentTransitMode,
   resolveTransitSearchAnchor,
   syncAdjacentWalkSegments,
@@ -216,8 +217,47 @@ export const App: React.FC = () => {
   const [sameStopRows, setSameStopRows] = useState<NearbyBusBoardRow[]>([]);
   const [selectedEtaText, setSelectedEtaText] = useState<string>('');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [lastEtaUpdatedAt, setLastEtaUpdatedAt] = useState<number | null>(null);
+  const [etaFetchFailed, setEtaFetchFailed] = useState(false);
+  const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
   const [savedRoutes, setSavedRoutes] = useState<SavedTripRoute[]>(() => readSavedTripRoutes());
   const [lastRoute, setLastRoute] = useState<SavedTripRoute | null>(() => readLastTripRoute());
+
+  // 背景暫停定時刷新 ETA；返回前台立即補 fetch 一次
+  useEffect(() => {
+    if (screen !== 'live') return;
+    let clockTimer: number | null = null;
+    let pollTimer: number | null = null;
+    const startTimers = () => {
+      if (clockTimer === null) clockTimer = window.setInterval(() => setLiveNowMs(Date.now()), 1000);
+      if (pollTimer === null) pollTimer = window.setInterval(() => setRefreshTick((v) => v + 1), 30_000);
+    };
+    const stopTimers = () => {
+      if (clockTimer !== null) {
+        window.clearInterval(clockTimer);
+        clockTimer = null;
+      }
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopTimers();
+      } else {
+        setLiveNowMs(Date.now());
+        setRefreshTick((v) => v + 1);
+        startTimers();
+      }
+    };
+    if (!document.hidden) startTimers();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopTimers();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [screen]);
 
   const totals = useMemo(() => tripTotals(segments), [segments]);
   const allTransitUnassigned = useMemo(() => {
@@ -304,11 +344,18 @@ export const App: React.FC = () => {
         const rows = res.rows ?? [];
         setSameStopRows(rows);
         setSameStopState(rows.length > 0 ? 'live' : 'unavailable');
+        if (res.ok) {
+          setLastEtaUpdatedAt(Date.now());
+          setEtaFetchFailed(false);
+        } else {
+          setEtaFetchFailed(true);
+        }
       })
       .catch(() => {
         if (cancelled) return;
         setSameStopRows([]);
         setSameStopState('unavailable');
+        setEtaFetchFailed(true);
       });
 
     return () => {
@@ -815,7 +862,21 @@ export const App: React.FC = () => {
               </h2>
               {sameStopState === 'loading' && <div className="muted">正在查詢附近巴士站實時班次…</div>}
               {sameStopState === 'unavailable' && (
-                <div className="muted">暫無同站實時班次（unavailable）</div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: '#b91c1c' }}>
+                    {etaFetchFailed ? '暫時讀取失敗' : '暫無同站實時班次'}
+                  </span>
+                  {etaFetchFailed && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: '4px 8px', fontSize: 12 }}
+                      onClick={() => setRefreshTick((v) => v + 1)}
+                    >
+                      [重試]
+                    </button>
+                  )}
+                </div>
               )}
               {sameStopState === 'live' && (() => {
                 const activeRouteUpper = (boardTargetSeg?.busRoute || '').trim().toUpperCase();
@@ -861,16 +922,7 @@ export const App: React.FC = () => {
                     </div>
                     <div style={{ textAlign: 'right', fontSize: 12, fontWeight: 800 }}>
                       {row.slots.length > 0
-                        ? row.slots
-                            .slice(0, 2)
-                            .map((s) =>
-                              s.isImmediate || s.minutesAway === 0
-                                ? '即將'
-                                : typeof s.minutesAway === 'number' && Number.isFinite(s.minutesAway)
-                                  ? `${s.minutesAway}分`
-                                  : '—'
-                            )
-                            .join(' / ')
+                        ? formatLiveCountdownLabel(row.slots[0], liveNowMs, lastEtaUpdatedAt)
                         : row.statusText || '暫無'}
                     </div>
                   </button>

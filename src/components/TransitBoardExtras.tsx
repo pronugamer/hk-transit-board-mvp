@@ -149,6 +149,41 @@ export function formatHonestMinutesAway(
   return slot.minutesAway === 0 ? '即將' : `${slot.minutesAway} 分`;
 }
 
+export const ETA_STALE_MS = 45_000;
+
+function formatHmFromMs(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * 隧道斷網／過期防凍結倒數：
+ * - 按 etaIso 對本地時鐘每秒重算，唔靠減數凍結。
+ * - 超過 45 秒未成功更新數據時，改顯示「預計 HH:MM（最後更新 HH:MM）」。
+ */
+export function formatLiveCountdownLabel(
+  slot: { hm: string; minutesAway?: number; isImmediate?: boolean; etaIso?: string } | undefined,
+  nowMs: number,
+  lastUpdatedAt: number | null
+): string {
+  if (!slot) return '暫無即時班次';
+  if (lastUpdatedAt !== null && nowMs - lastUpdatedAt > ETA_STALE_MS) {
+    return `預計 ${slot.hm}（最後更新 ${formatHmFromMs(lastUpdatedAt)}）`;
+  }
+  if (slot.etaIso) {
+    const etaMs = Date.parse(slot.etaIso);
+    if (Number.isFinite(etaMs)) {
+      const diffMins = Math.max(0, Math.round((etaMs - nowMs) / 60000));
+      return diffMins === 0 ? `即將到站（${slot.hm}）` : `${diffMins} 分鐘（${slot.hm}）`;
+    }
+  }
+  if (slot.isImmediate || slot.minutesAway === 0) return `即將到站（${slot.hm}）`;
+  if (typeof slot.minutesAway === 'number' && Number.isFinite(slot.minutesAway) && slot.minutesAway > 0) {
+    return `${slot.minutesAway} 分鐘（${slot.hm}）`;
+  }
+  return `預計 ${slot.hm}`;
+}
+
 function formatLrtRowLabel(routeNo: string | undefined, platformId: number | undefined, destTc?: string): string {
   const prefix = routeNo && routeNo.trim() ? `[${routeNo.trim()}] ` : '';
   const plat = platformId && platformId > 0 ? `${platformId}號月台 ` : '';
@@ -1215,7 +1250,14 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                         fontWeight: 800,
                       }}
                     >
-                      <span>{formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}</span>
+                      <span>
+                        {formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}
+                        {row.remark ? (
+                          <span style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#b45309' }}>
+                            {row.remark}
+                          </span>
+                        ) : null}
+                      </span>
                       <span style={{ color: '#7c3aed', whiteSpace: 'nowrap' }}>
                         {row.slots
                           .slice(0, 2)

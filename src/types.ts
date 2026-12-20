@@ -57,4 +57,6 @@ export interface UpcomingDepartureCapsule {
   remark?: string;
   isLiveApi?: boolean;
   isDelay?: boolean;
+  /** Real ISO timestamp from ETA API for wall-clock countdown recalculation */
+  etaIso?: string;
 }
