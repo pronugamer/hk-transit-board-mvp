@@ -513,20 +513,51 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
           }}
         >
           {activeMode === 'bus' && (() => {
-            // 從附近回傳嘅真實巴士站動態組成可切換上車站清單（按距離排序，零硬編）
-            const nearbyStopsMap = new Map<string, { stopId: string; stopNameTc: string; distanceMeters: number }>();
+            // 從附近回傳嘅真實巴士站動態組成可切換上車站清單（按距離排序，同名分站自動附加方向／路線數區分，零硬編）
+            const nearbyStopsMap = new Map<
+              string,
+              { stopId: string; stopNameTc: string; distanceMeters: number; dirs: Set<string>; routeCount: number }
+            >();
             for (const r of effectiveBusRows) {
-              if (!nearbyStopsMap.has(r.stopId)) {
+              const existing = nearbyStopsMap.get(r.stopId);
+              if (!existing) {
+                const dirs = new Set<string>();
+                if (r.destTc && r.destTc !== '未知方向') dirs.add(r.destTc);
                 nearbyStopsMap.set(r.stopId, {
                   stopId: r.stopId,
                   stopNameTc: r.stopNameTc,
                   distanceMeters: r.distanceMeters,
+                  dirs,
+                  routeCount: 1,
                 });
+              } else {
+                existing.routeCount += 1;
+                if (r.destTc && r.destTc !== '未知方向') existing.dirs.add(r.destTc);
               }
             }
             const nearbyStopOptions = Array.from(nearbyStopsMap.values())
               .sort((a, b) => a.distanceMeters - b.distanceMeters)
               .slice(0, 6);
+            const nameCounts = new Map<string, number>();
+            for (const st of nearbyStopOptions) {
+              nameCounts.set(st.stopNameTc, (nameCounts.get(st.stopNameTc) || 0) + 1);
+            }
+            const nameSeen = new Map<string, number>();
+            const labeledStopOptions = nearbyStopOptions.map((st) => {
+              const dup = (nameCounts.get(st.stopNameTc) || 0) > 1;
+              if (!dup) {
+                return { ...st, displayLabel: `${st.stopNameTc}（${Math.round(st.distanceMeters)}m）` };
+              }
+              const idx = nameSeen.get(st.stopNameTc) || 0;
+              nameSeen.set(st.stopNameTc, idx + 1);
+              const subLetter = String.fromCharCode(65 + idx);
+              const topDir = Array.from(st.dirs)[0];
+              const dirTag = topDir ? `往${topDir}` : `分站 ${subLetter}`;
+              return {
+                ...st,
+                displayLabel: `${st.stopNameTc}・${dirTag}（${st.routeCount}線・${Math.round(st.distanceMeters)}m）`,
+              };
+            });
 
             const scopedRows =
               selectedStopId === 'ALL'
@@ -561,13 +592,17 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                     <div style={{ fontWeight: 900, fontSize: 14, color: INK }}>
                       {row.route}{' '}
                       <span style={{ fontSize: 12, fontWeight: 700, color: verified ? '#15803d' : '#b45309' }}>
-                        {verified ? '・已核實往目的地' : `・往${row.destTc}（未核實往目的地）`}
+                        {verified
+                          ? row.isIntermediateMatch
+                            ? '・已核實可達（經中途站）'
+                            : '・已核實往目的地'
+                          : `・往${row.destTc}（未核實往目的地）`}
                       </span>
                     </div>
                     <div style={{ fontSize: 12, color: '#64748b' }}>
                       {row.stopNameTc}
                       {row.stopSeq ? ` · 第${row.stopSeq}站` : ''}
-                      {row.stopId ? ` · 站號 ${row.stopId.slice(0, 8)}` : ''}
+                      {row.destTc && row.destTc !== '未知方向' ? ` · ${formatDestDirection(row.destTc)}` : ''}
                       （約 {Math.round(row.distanceMeters)}m）
                       {verified && row.destStopNameTc ? ` → ${row.destStopNameTc}` : ''}
                     </div>
@@ -600,7 +635,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                     >
                       全部附近站（{nearbyStopOptions.length}）
                     </button>
-                    {nearbyStopOptions.map((st) => (
+                    {labeledStopOptions.map((st) => (
                       <button
                         key={st.stopId}
                         type="button"
@@ -615,7 +650,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                           cursor: 'pointer',
                         }}
                       >
-                        {st.stopNameTc}（{Math.round(st.distanceMeters)}m）
+                        {st.displayLabel}
                       </button>
                     ))}
                   </div>
@@ -1283,7 +1318,6 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                   <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
                     {row.stopNameTc}
                     {row.stopSeq ? ` · 第${row.stopSeq}站` : ''}
-                    {row.stopId ? ` · 站號 ${row.stopId.slice(0, 8)}` : ''}
                   </div>
                 </div>
                 <span style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>

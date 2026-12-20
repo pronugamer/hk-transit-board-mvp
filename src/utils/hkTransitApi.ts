@@ -1221,10 +1221,14 @@ export interface NearbyBusBoardRow {
   slots: UpcomingDepartureCapsule[];
   isAfterLastService: boolean;
   statusText: string;
-  /** True when route passes stops within 500m of BOTH origin & destination */
+  /** True when route passes stops within 500-800m of BOTH origin & destination */
   isDirectMatch?: boolean;
+  /** True when verified via intermediate KMB route-stop coordinates after boarding seq */
+  isIntermediateMatch?: boolean;
   destStopId?: string;
   destStopNameTc?: string;
+  destStopLat?: number;
+  destStopLng?: number;
   destDistanceMeters?: number;
   /** True during daytime (06:00-23:59) for ended overnight N/NA lines */
   isDaytimeEndedOvernight?: boolean;
@@ -1240,6 +1244,36 @@ export interface CtbSeedLegHint {
 
 let cachedGlobalKmbStops: HkOfflineStopCompact[] | null = null;
 let pendingGlobalKmbStopsPromise: Promise<HkOfflineStopCompact[]> | null = null;
+const kmbRouteStopSeqCache = new Map<string, Array<{ seq: number; stopId: string }>>();
+
+async function fetchKmbRouteStopsCached(
+  route: string,
+  bound: BusBoundPref,
+  serviceType: string
+): Promise<Array<{ seq: number; stopId: string }>> {
+  const key = `${route.toUpperCase()}|${bound}|${serviceType || '1'}`;
+  const cached = kmbRouteStopSeqCache.get(key);
+  if (cached) return cached;
+  interface RawRouteStopRes {
+    data?: Array<{ seq?: string | number; stop?: string }>;
+  }
+  const url = `https://data.etabus.gov.hk/v1/transport/kmb/route-stop/${encodeURIComponent(
+    route.toUpperCase()
+  )}/${bound}/${encodeURIComponent(serviceType || '1')}`;
+  const res = await fetchJsonWithTimeout<RawRouteStopRes>(url, 3500);
+  if (!res.ok || !Array.isArray(res.data?.data)) return [];
+  const parsed = res.data.data
+    .map((x) => ({
+      seq: Number(x.seq || 0),
+      stopId: String(x.stop || '').trim(),
+    }))
+    .filter((x) => x.seq > 0 && x.stopId.length > 0)
+    .sort((a, b) => a.seq - b.seq);
+  if (parsed.length > 0) {
+    kmbRouteStopSeqCache.set(key, parsed);
+  }
+  return parsed;
+}
 
 export function calcDistanceMeters(
   lat1: number,
@@ -1616,8 +1650,11 @@ export async function fetchNearbyBusBoardRoutes(
         isAfterLastService,
         statusText,
         isDirectMatch,
+        isIntermediateMatch: false,
         destStopId: isDirectMatch ? matchedDestStop?.stopId : undefined,
         destStopNameTc: isDirectMatch ? matchedDestStop?.nameTc : undefined,
+        destStopLat: isDirectMatch ? matchedDestStop?.lat : undefined,
+        destStopLng: isDirectMatch ? matchedDestStop?.lng : undefined,
         destDistanceMeters: isDirectMatch ? matchedDestStop?.distanceMeters : undefined,
         isDaytimeEndedOvernight,
       });
@@ -1663,6 +1700,73 @@ export async function fetchNearbyBusBoardRoutes(
           : '',
         isDaytimeEndedOvernight,
       });
+    }
+  }
+
+  // 核心架構修正：用「中途站座標」配對目的地（唔再淨係對終點站 dest_tc 或目的地 ETA 快照）
+  // 對未命中 destEtaResults 嘅九巴候選路線，查 route-stop 上車站序號（seq）之後嘅中途站，
+  // 只要有站落喺目的地 800m 內，就標記為「已核實可達（經中途站）」並回傳最接近中途站座標。
+  const targetDestLat = options?.destLat;
+  const targetDestLng = options?.destLng;
+  if (hasDestCoords && typeof targetDestLat === 'number' && typeof targetDestLng === 'number') {
+    const allStopsRes = await getAllKmbStopsWithCoords();
+    if (allStopsRes.stops.length > 0) {
+      const stopCoordMap = new Map<string, HkOfflineStopCompact>();
+      for (const s of allStopsRes.stops) {
+        stopCoordMap.set(s.id, s);
+      }
+
+      const routeKeysToCheck = new Map<string, { route: string; bound: BusBoundPref; serviceType: string }>();
+      for (const row of rowMap.values()) {
+        if (row.operator !== 'kmb' || row.isDirectMatch || row.slots.length === 0) continue;
+        const rk = `${row.route}|${row.bound}|${row.serviceType || '1'}`;
+        if (!routeKeysToCheck.has(rk)) {
+          routeKeysToCheck.set(rk, {
+            route: row.route,
+            bound: row.bound,
+            serviceType: row.serviceType || '1',
+          });
+        }
+        if (routeKeysToCheck.size >= 16) break;
+      }
+
+      const routeStopMap = new Map<string, Array<{ seq: number; stopId: string }>>();
+      await Promise.all(
+        Array.from(routeKeysToCheck.entries()).map(async ([rk, info]) => {
+          const list = await fetchKmbRouteStopsCached(info.route, info.bound, info.serviceType);
+          if (list.length > 0) routeStopMap.set(rk, list);
+        })
+      );
+
+      for (const row of rowMap.values()) {
+        if (row.operator !== 'kmb' || row.isDirectMatch) continue;
+        const rk = `${row.route}|${row.bound}|${row.serviceType || '1'}`;
+        const stopList = routeStopMap.get(rk);
+        if (!stopList || stopList.length === 0) continue;
+        const boardSeq =
+          row.stopSeq ??
+          stopList.find((x) => x.stopId === row.stopId)?.seq ??
+          0;
+        let bestStop: { stop: HkOfflineStopCompact; dist: number; seq: number } | null = null;
+        for (const entry of stopList) {
+          if (entry.seq <= boardSeq) continue;
+          const st = stopCoordMap.get(entry.stopId);
+          if (!st || typeof st.lat !== 'number' || typeof st.lng !== 'number') continue;
+          const dist = calcDistanceMeters(st.lat, st.lng, targetDestLat, targetDestLng);
+          if (dist <= 800 && (!bestStop || dist < bestStop.dist)) {
+            bestStop = { stop: st, dist, seq: entry.seq };
+          }
+        }
+        if (bestStop) {
+          row.isDirectMatch = true;
+          row.isIntermediateMatch = true;
+          row.destStopId = bestStop.stop.id;
+          row.destStopNameTc = bestStop.stop.n;
+          row.destStopLat = bestStop.stop.lat;
+          row.destStopLng = bestStop.stop.lng;
+          row.destDistanceMeters = bestStop.dist;
+        }
+      }
     }
   }
 

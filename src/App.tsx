@@ -385,6 +385,8 @@ export const App: React.FC = () => {
           ? {
               title: row.destStopNameTc,
               actualLocation: row.destStopNameTc,
+              lat: row.destStopLat,
+              lng: row.destStopLng,
               verified: true,
             }
           : {
@@ -393,7 +395,9 @@ export const App: React.FC = () => {
               verified: false,
             };
       const label = row.isDirectMatch
-        ? `${row.route} 巴士`
+        ? row.isIntermediateMatch
+          ? `${row.route} 巴士（經中途站）`
+          : `${row.route} 巴士`
         : `${row.route} 巴士（未核實往目的地）`;
 
       setSegments((prev) => {
@@ -739,7 +743,9 @@ export const App: React.FC = () => {
                         <span style={{ fontSize: 12, color: verified ? '#15803d' : '#b45309' }}>
                           {verified
                             ? row.isDirectMatch
-                              ? '· 已核實直達'
+                              ? row.isIntermediateMatch
+                                ? '· 已核實可達（經中途站）'
+                                : '· 已核實往目的地'
                               : `· 目前選定路線（往${row.destTc}）`
                             : `· 往${row.destTc}（未核實往目的地）`}
                         </span>
