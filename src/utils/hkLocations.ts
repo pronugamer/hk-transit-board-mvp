@@ -1320,9 +1320,9 @@ export function mapAlsSuggestedAddresses(
 
     const lat = Number(prem?.GeospatialInformation?.Latitude);
     const lng = Number(prem?.GeospatialInformation?.Longitude);
-    const subtitle = [rawDistrict || district, street !== primaryName ? street : '', '香港政府 ALS']
+    const subtitle = [rawDistrict || district, street !== primaryName ? street : '']
       .filter(Boolean)
-      .join(' · ');
+      .join(' · ') || '香港地點';
 
     candidates.push({
       id: `als-${idx}-${dedupeKey}`,

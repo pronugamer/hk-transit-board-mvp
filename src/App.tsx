@@ -519,7 +519,19 @@ export const App: React.FC = () => {
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {screen === 'live' && !arrivalBoardOpen ? (
-            <button type="button" className="btn" onClick={() => setScreen('setup')}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setScreen('setup');
+                setSameStopRows([]);
+                setSameStopState('idle');
+                setSelectedEtaText('');
+                setModePickerSegmentId(null);
+                setSegments(defaultSegmentsForMode('transit', origin, destination));
+                setCurrentIdx(0);
+              }}
+            >
               ← 返回
             </button>
           ) : null}
@@ -677,11 +689,6 @@ export const App: React.FC = () => {
                       {seg.from.title} → {seg.to.title} · {seg.minutes} 分鐘 ·{' '}
                       {fare.known ? (fare.amount === null ? '免費' : `HK$${fare.amount}`) : '車費未知'}
                     </div>
-                    {isCurrent && selectedEtaText && (
-                      <div style={{ fontSize: 12, fontWeight: 800, color: '#0369a1', marginTop: 4 }}>
-                        實時班次：{selectedEtaText}
-                      </div>
-                    )}
                   </button>
                   {screen === 'live' && isCurrent && idx < segments.length - 1 && (
                     <button
@@ -712,7 +719,10 @@ export const App: React.FC = () => {
                 const isActiveRow = (r: NearbyBusBoardRow) =>
                   Boolean(activeRouteUpper && r.route.toUpperCase() === activeRouteUpper);
                 const verifiedRows = sameStopRows.filter((r) => r.isDirectMatch || isActiveRow(r));
-                const otherRows = sameStopRows.filter((r) => !r.isDirectMatch && !isActiveRow(r));
+                // 「附近其他路線」只保留有有效即時 ETA 嘅班次
+                const otherRows = sameStopRows.filter(
+                  (r) => !r.isDirectMatch && !isActiveRow(r) && r.slots.length > 0
+                );
                 const hasActiveInList = sameStopRows.some(isActiveRow);
 
                 const renderRow = (row: NearbyBusBoardRow, verified: boolean) => (
@@ -743,9 +753,15 @@ export const App: React.FC = () => {
                       {row.slots.length > 0
                         ? row.slots
                             .slice(0, 2)
-                            .map((s) => (s.isImmediate ? '即將' : `${s.minutesAway}分`))
+                            .map((s) =>
+                              s.isImmediate || s.minutesAway === 0
+                                ? '即將'
+                                : typeof s.minutesAway === 'number' && Number.isFinite(s.minutesAway)
+                                  ? `${s.minutesAway}分`
+                                  : '—'
+                            )
                             .join(' / ')
-                        : row.statusText || '尾班已過'}
+                        : row.statusText || '暫無'}
                     </div>
                   </button>
                 );

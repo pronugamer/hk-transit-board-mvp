@@ -133,6 +133,17 @@ function formatDestDirection(raw?: string): string {
   return cleaned ? `往${cleaned}` : '—';
 }
 
+export function formatHonestMinutesAway(
+  slot: { minutesAway?: number; isImmediate?: boolean } | undefined
+): string {
+  if (!slot) return '暫無';
+  if (slot.isImmediate) return '即將';
+  if (typeof slot.minutesAway !== 'number' || !Number.isFinite(slot.minutesAway) || slot.minutesAway < 0) {
+    return '—';
+  }
+  return slot.minutesAway === 0 ? '即將' : `${slot.minutesAway} 分`;
+}
+
 function formatLrtRowLabel(routeNo: string | undefined, platformId: number | undefined, destTc?: string): string {
   const prefix = routeNo && routeNo.trim() ? `[${routeNo.trim()}] ` : '';
   const plat = platformId && platformId > 0 ? `${platformId}號月台 ` : '';
@@ -228,12 +239,14 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
   const [selectedLrtId, setSelectedLrtId] = useState('');
   const [anchorBusRows, setAnchorBusRows] = useState<NearbyBusBoardRow[]>([]);
   const [anchorBusState, setAnchorBusState] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
+  const [selectedStopId, setSelectedStopId] = useState<string>('ALL');
 
   useEffect(() => {
     if (open && segment) {
       setActiveMode(resolveSegmentTransitMode(segment));
       setSelectedMtrIdx(0);
       setSelectedLrtId('');
+      setSelectedStopId('ALL');
     }
   }, [open, segment?.id]);
 
@@ -263,8 +276,8 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
     fetchNearbyBusBoardRoutes(anchorPlace.lat, anchorPlace.lng, new Date(), {
       destLat: destination.lat,
       destLng: destination.lng,
-      radiusMeters: 500,
-      maxStops: 8,
+      radiusMeters: 800,
+      maxStops: 10,
     })
       .then((res) => {
         if (cancelled) return;
@@ -500,8 +513,28 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
           }}
         >
           {activeMode === 'bus' && (() => {
-            const verifiedRows = effectiveBusRows.filter((r) => r.isDirectMatch);
-            const otherRows = effectiveBusRows.filter((r) => !r.isDirectMatch);
+            // 從附近回傳嘅真實巴士站動態組成可切換上車站清單（按距離排序，零硬編）
+            const nearbyStopsMap = new Map<string, { stopId: string; stopNameTc: string; distanceMeters: number }>();
+            for (const r of effectiveBusRows) {
+              if (!nearbyStopsMap.has(r.stopId)) {
+                nearbyStopsMap.set(r.stopId, {
+                  stopId: r.stopId,
+                  stopNameTc: r.stopNameTc,
+                  distanceMeters: r.distanceMeters,
+                });
+              }
+            }
+            const nearbyStopOptions = Array.from(nearbyStopsMap.values())
+              .sort((a, b) => a.distanceMeters - b.distanceMeters)
+              .slice(0, 6);
+
+            const scopedRows =
+              selectedStopId === 'ALL'
+                ? effectiveBusRows
+                : effectiveBusRows.filter((r) => r.stopId === selectedStopId);
+            const verifiedRows = scopedRows.filter((r) => r.isDirectMatch);
+            // 附近其他路線只保留有有效實時 ETA 嘅班次（嚴格遵守「冇數據唔扮有」）
+            const otherRows = scopedRows.filter((r) => !r.isDirectMatch && r.slots.length > 0);
             const renderBusRowBtn = (row: NearbyBusBoardRow, verified: boolean) => {
               const selected = segment.busRoute === row.route && segment.busStopId === row.stopId;
               return (
@@ -528,7 +561,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                     <div style={{ fontWeight: 900, fontSize: 14, color: INK }}>
                       {row.route}{' '}
                       <span style={{ fontSize: 12, fontWeight: 700, color: verified ? '#15803d' : '#b45309' }}>
-                        {verified ? '・已核實直達' : `・往${row.destTc}（未核實往目的地）`}
+                        {verified ? '・已核實往目的地' : `・往${row.destTc}（未核實往目的地）`}
                       </span>
                     </div>
                     <div style={{ fontSize: 12, color: '#64748b' }}>
@@ -541,15 +574,52 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                   </div>
                   <div style={{ fontWeight: 800, fontSize: 12, color: selected ? ORANGE : '#1d4ed8', whiteSpace: 'nowrap' }}>
                     {row.slots.length > 0
-                      ? `${row.slots[0].minutesAway} 分`
-                      : row.statusText || '暫無班次'}
+                      ? formatHonestMinutesAway(row.slots[0])
+                      : row.statusText || '暫無'}
                   </div>
                 </button>
               );
             };
             return (
               <>
-                <div style={{ fontWeight: 900, fontSize: 14 }}>候選巴士路線（500m 內）</div>
+                <div style={{ fontWeight: 900, fontSize: 14 }}>候選巴士路線（800m 內）</div>
+                {nearbyStopOptions.length > 1 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedStopId('ALL')}
+                      style={{
+                        border: `2px solid ${selectedStopId === 'ALL' ? ORANGE : INK}`,
+                        background: selectedStopId === 'ALL' ? '#ffedd5' : '#fff',
+                        color: INK,
+                        fontSize: 11,
+                        fontWeight: 800,
+                        padding: '3px 7px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      全部附近站（{nearbyStopOptions.length}）
+                    </button>
+                    {nearbyStopOptions.map((st) => (
+                      <button
+                        key={st.stopId}
+                        type="button"
+                        onClick={() => setSelectedStopId(st.stopId)}
+                        style={{
+                          border: `2px solid ${selectedStopId === st.stopId ? ORANGE : INK}`,
+                          background: selectedStopId === st.stopId ? '#ffedd5' : '#fff',
+                          color: INK,
+                          fontSize: 11,
+                          fontWeight: 800,
+                          padding: '3px 7px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {st.stopNameTc}（{Math.round(st.distanceMeters)}m）
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {effectiveBusState === 'loading' && (
                   <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>載入中…</div>
                 )}
