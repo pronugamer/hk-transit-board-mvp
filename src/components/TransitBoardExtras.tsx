@@ -989,6 +989,108 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
   const [tramQuery, setTramQuery] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
   const [tick, setTick] = useState(0);
+  const [locating, setLocating] = useState(false);
+  const [locateMsg, setLocateMsg] = useState<{ text: string; isError: boolean } | null>(null);
+
+  const handleLocateNearby = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocateMsg({ text: '無法取得定位，請檢查權限或手動揀站', isError: true });
+      return;
+    }
+    setLocating(true);
+    setLocateMsg(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+
+        if (mode === 'mtr') {
+          let best: { lineCode: string; staCode: string; name: string; dist: number } | null = null;
+          for (const line of HK_MTR_LINES) {
+            for (const sta of line.stations) {
+              const coord = MTR_STATION_COORDS[sta.code];
+              if (!coord) continue;
+              const dist = haversineMeters(lat, lng, coord.lat, coord.lng);
+              if (!best || dist < best.dist) {
+                best = { lineCode: line.code, staCode: sta.code, name: `${sta.nameTc}港鐵站`, dist };
+              }
+            }
+          }
+          if (best) {
+            setMtrLineCode(best.lineCode);
+            setMtrStaCode(best.staCode);
+            setTick((v) => v + 1);
+            setLocateMsg({
+              text: `已定位最近站點：${best.name}（約 ${Math.round(best.dist)}m）`,
+              isError: false,
+            });
+          } else {
+            setLocateMsg({ text: '無法取得定位，請檢查權限或手動揀站', isError: true });
+          }
+          return;
+        }
+
+        if (mode === 'lrt') {
+          let best: { id: string; name: string; dist: number } | null = null;
+          for (const st of HK_LRT_STATIONS) {
+            const dist = haversineMeters(lat, lng, st.lat, st.lon);
+            if (!best || dist < best.dist) {
+              best = { id: st.id, name: `${st.nameTc}輕鐵站`, dist };
+            }
+          }
+          if (best) {
+            setLrtStaId(best.id);
+            setTick((v) => v + 1);
+            setLocateMsg({
+              text: `已定位最近站點：${best.name}（約 ${Math.round(best.dist)}m）`,
+              isError: false,
+            });
+          }
+          return;
+        }
+
+        if (mode === 'tram') {
+          let best: { name: string; dist: number } | null = null;
+          for (const st of HK_TRAM_STOPS) {
+            const dist = haversineMeters(lat, lng, st.lat, st.lon);
+            if (!best || dist < best.dist) {
+              best = { name: st.nameTc, dist };
+            }
+          }
+          if (best) {
+            setTramQuery(best.name);
+            setLocateMsg({
+              text: `已定位最近站點：${best.name}電車站（約 ${Math.round(best.dist)}m）`,
+              isError: false,
+            });
+          }
+          return;
+        }
+
+        if (mode === 'bus') {
+          setBusCenter({ name: '目前位置附近', lat, lng });
+          setBusQuery('');
+          setTick((v) => v + 1);
+          setLocateMsg({
+            text: '已定位目前位置附近（顯示 400m 內巴士站）',
+            isError: false,
+          });
+          return;
+        }
+
+        setLocateMsg({
+          text: '已定位目前位置，但渡輪暫未接入碼頭即時數據',
+          isError: false,
+        });
+      },
+      () => {
+        setLocating(false);
+        setLocateMsg({ text: '無法取得定位，請檢查權限或手動揀站', isError: true });
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+    );
+  };
 
   const filteredBusRows = useMemo(() => {
     const q = busFilter.trim().toUpperCase();
@@ -1092,7 +1194,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         gap: 12,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <button
           type="button"
           onClick={onBack}
@@ -1102,8 +1204,8 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
             color: INK,
             boxShadow: `2px 2px 0 ${INK}`,
             fontWeight: 900,
-            fontSize: 13,
-            padding: '6px 10px',
+            fontSize: 12,
+            padding: '5px 8px',
             cursor: 'pointer',
             whiteSpace: 'nowrap',
             flexShrink: 0,
@@ -1111,27 +1213,61 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         >
           ← 返回
         </button>
-        <div style={{ fontWeight: 900, fontSize: 17, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        <div style={{ fontWeight: 900, fontSize: 15, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           到站看板
         </div>
-        <button
-          type="button"
-          onClick={() => setTick((v) => v + 1)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          <button
+            type="button"
+            disabled={locating}
+            onClick={handleLocateNearby}
+            style={{
+              border: `2px solid ${INK}`,
+              background: '#fde68a',
+              color: INK,
+              fontWeight: 800,
+              fontSize: 11,
+              padding: '5px 7px',
+              cursor: locating ? 'not-allowed' : 'pointer',
+              opacity: locating ? 0.65 : 1,
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            {locating ? '定位中...' : '📍 附近'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTick((v) => v + 1)}
+            style={{
+              border: `2px solid ${INK}`,
+              background: '#fff',
+              color: INK,
+              fontWeight: 800,
+              fontSize: 11,
+              padding: '5px 7px',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            重新整理
+          </button>
+        </div>
+      </div>
+
+      {locateMsg && (
+        <div
           style={{
-            border: `2px solid ${INK}`,
-            background: '#fff',
-            color: INK,
+            fontSize: 11,
             fontWeight: 800,
-            fontSize: 12,
-            padding: '6px 10px',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-            flexShrink: 0,
+            color: locateMsg.isError ? '#b91c1c' : '#15803d',
+            marginTop: -4,
           }}
         >
-          重新整理
-        </button>
-      </div>
+          {locateMsg.text}
+        </div>
+      )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 6 }}>
         {TRANSIT_MODE_OPTIONS.filter((o) => o.key !== 'walk').map((opt) => {
