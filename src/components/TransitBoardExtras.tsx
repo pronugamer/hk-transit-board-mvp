@@ -532,7 +532,10 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                       </span>
                     </div>
                     <div style={{ fontSize: 12, color: '#64748b' }}>
-                      {row.stopNameTc}（約 {Math.round(row.distanceMeters)}m）
+                      {row.stopNameTc}
+                      {row.stopSeq ? ` · 第${row.stopSeq}站` : ''}
+                      {row.stopId ? ` · 站號 ${row.stopId.slice(0, 8)}` : ''}
+                      （約 {Math.round(row.distanceMeters)}m）
                       {verified && row.destStopNameTc ? ` → ${row.destStopNameTc}` : ''}
                     </div>
                   </div>
@@ -1199,8 +1202,19 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                 }}
               >
                 <div style={{ minWidth: 0 }}>
-                  <strong style={{ color: '#1d4ed8' }}>{row.route}</strong>{' '}
-                  <span style={{ fontWeight: 700 }}>{row.stopNameTc}</span>
+                  <div>
+                    <strong style={{ color: '#1d4ed8' }}>{row.route}</strong>{' '}
+                    <span style={{ fontWeight: 800, fontSize: 12, color: '#334155' }}>
+                      {row.destTc && row.destTc !== '未知方向'
+                        ? formatDestDirection(row.destTc)
+                        : '方向未知'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                    {row.stopNameTc}
+                    {row.stopSeq ? ` · 第${row.stopSeq}站` : ''}
+                    {row.stopId ? ` · 站號 ${row.stopId.slice(0, 8)}` : ''}
+                  </div>
                 </div>
                 <span style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>
                   {row.slots.length > 0

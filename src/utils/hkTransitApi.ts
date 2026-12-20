@@ -1212,6 +1212,8 @@ export interface NearbyBusBoardRow {
   serviceType: string;
   destTc: string;
   stopId: string;
+  /** Route stop sequence number from API (when provided; never fabricated) */
+  stopSeq?: number;
   stopNameTc: string;
   stopLat?: number;
   stopLng?: number;
@@ -1446,6 +1448,7 @@ export async function fetchNearbyBusBoardRoutes(
     route?: string;
     dir?: string;
     service_type?: string | number;
+    seq?: number | string;
     eta_seq?: number;
     eta?: string | null;
     dest_tc?: string;
@@ -1513,6 +1516,7 @@ export async function fetchNearbyBusBoardRoutes(
         bound: BusBoundPref;
         serviceType: string;
         destTc: string;
+        stopSeq?: number;
         items: RawKmbStopEtaItem[];
       }
     >();
@@ -1523,6 +1527,8 @@ export async function fetchNearbyBusBoardRoutes(
       const bound: BusBoundPref = raw.dir === 'I' ? 'inbound' : 'outbound';
       const serviceType = String(raw.service_type || '1').trim();
       const destTc = (raw.dest_tc || '').trim();
+      const parsedSeq = Number(raw.seq);
+      const stopSeq = Number.isFinite(parsedSeq) && parsedSeq > 0 ? parsedSeq : undefined;
       const groupKey = `${route}|${bound}`;
       const existing = byRouteDir.get(groupKey);
       if (!existing) {
@@ -1531,11 +1537,13 @@ export async function fetchNearbyBusBoardRoutes(
           bound,
           serviceType,
           destTc,
+          stopSeq,
           items: [raw],
         });
       } else {
         existing.items.push(raw);
         if (!existing.destTc && destTc) existing.destTc = destTc;
+        if (existing.stopSeq === undefined && stopSeq !== undefined) existing.stopSeq = stopSeq;
       }
     }
 
@@ -1599,6 +1607,7 @@ export async function fetchNearbyBusBoardRoutes(
         serviceType: group.serviceType,
         destTc: group.destTc || '未知方向',
         stopId: stop.stopId,
+        stopSeq: group.stopSeq,
         stopNameTc: stop.nameTc,
         stopLat: stop.lat,
         stopLng: stop.lng,
