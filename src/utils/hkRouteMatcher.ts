@@ -2094,8 +2094,8 @@ export function getRecommendedHkRoutes(
     ['hk_cen', 'hk_cwb', 'hk_east', 'hk_south'].includes(dReg) &&
     !['hk_cen', 'hk_cwb', 'hk_east', 'hk_south'].includes(oReg);
 
-  let fallbackOp: BusOperator = 'kmb';
-  let fallbackRoute = '68X';
+  let fallbackOp: BusOperator | null = null;
+  let fallbackRoute = '';
   let fallbackDest = dLabel || '目的地';
   let fallbackBound: BusBoundPref = 'outbound';
 
@@ -2104,6 +2104,9 @@ export function getRecommendedHkRoutes(
     fallbackRoute = packedBusMatch.route;
     fallbackDest = packedBusMatch.destTc;
     fallbackBound = packedBusMatch.bound;
+  } else if (oReg === 'unknown' || dReg === 'unknown' || !oLabel || !dLabel) {
+    // 冇完整起終點或未知區域時，唔硬編預設巴士線（嚴格遵守「冇數據唔扮有」）
+    return routes;
   } else if (oReg === 'lantau' || dReg === 'lantau') {
     fallbackOp = 'ctb';
     fallbackRoute = 'E21';
@@ -2137,10 +2140,10 @@ export function getRecommendedHkRoutes(
     fallbackOp = 'kmb';
     fallbackRoute = '39M';
     fallbackDest = '荃灣站';
-  } else {
-    fallbackOp = 'kmb';
-    fallbackRoute = '42C';
-    fallbackDest = '藍田站';
+  }
+
+  if (!fallbackOp || !fallbackRoute) {
+    return routes;
   }
 
   const corridorList = [

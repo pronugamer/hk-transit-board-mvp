@@ -23,6 +23,7 @@ import {
   StationArrivalBoard,
   TRANSIT_MODE_META,
   resolveSegmentTransitMode,
+  syncAdjacentWalkSegments,
   type TransitModeKey,
 } from './components/TransitBoardExtras';
 
@@ -180,7 +181,22 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    setSegments(defaultSegmentsForMode('transit', origin, destination));
+    // 更改出發點／目的地時立即清除舊嘅候選路線與實時狀態
+    setSameStopRows([]);
+    setSameStopState('idle');
+    setSelectedEtaText('');
+    setModePickerSegmentId(null);
+    const hasOrigin = Boolean((origin.actualLocation || origin.title || '').trim());
+    const hasDest = Boolean((destination.actualLocation || destination.title || '').trim());
+    if (!hasOrigin || !hasDest) {
+      setSegments(
+        defaultSegmentsForMode('transit', origin, destination).map((seg) =>
+          seg.kind === 'transit' ? { ...seg, label: '請先選擇完整起終點' } : seg
+        )
+      );
+    } else {
+      setSegments(defaultSegmentsForMode('transit', origin, destination));
+    }
     setCurrentIdx(0);
   }, [origin, destination]);
 
@@ -303,44 +319,53 @@ export const App: React.FC = () => {
     );
   }, []);
 
-  const switchToRowForSegment = useCallback((segmentId: string, row: NearbyBusBoardRow) => {
-    setSegments((prev) =>
-      prev.map((seg) =>
-        seg.id === segmentId
-          ? {
-              ...seg,
-              kind: 'transit',
-              transitMode: 'bus',
-              label: `${row.route} 巴士`,
-              busOperator: row.operator,
-              busRoute: row.route,
-              busBound: row.bound,
-              busStopId: row.stopId,
-              mtrLine: undefined,
-              mtrStation: undefined,
-              from: {
-                ...seg.from,
-                actualLocation: row.stopNameTc,
-                title: row.stopNameTc,
-                lat: row.stopLat,
-                lng: row.stopLng,
-                verified: true,
-              },
-            }
-          : seg
-      )
-    );
-  }, []);
-
-  const handleSelectMtrForSegment = useCallback(
-    (segmentId: string, lineCode: string, lineName: string, staCode: string, staName: string) => {
-      setSegments((prev) =>
-        prev.map((seg) =>
+  const switchToRowForSegment = useCallback(
+    (segmentId: string, row: NearbyBusBoardRow) => {
+      const boardPlace: TripPlace = {
+        actualLocation: row.stopNameTc,
+        title: row.stopNameTc,
+        lat: row.stopLat,
+        lng: row.stopLng,
+        verified: true,
+      };
+      setSegments((prev) => {
+        const updated = prev.map((seg) =>
           seg.id === segmentId
             ? {
                 ...seg,
-                kind: 'transit',
-                transitMode: 'mtr',
+                kind: 'transit' as const,
+                transitMode: 'bus' as const,
+                label: `${row.route} 巴士`,
+                busOperator: row.operator,
+                busRoute: row.route,
+                busBound: row.bound,
+                busStopId: row.stopId,
+                mtrLine: undefined,
+                mtrStation: undefined,
+                from: boardPlace,
+              }
+            : seg
+        );
+        return syncAdjacentWalkSegments(updated, segmentId, boardPlace, origin);
+      });
+    },
+    [origin]
+  );
+
+  const handleSelectMtrForSegment = useCallback(
+    (segmentId: string, lineCode: string, lineName: string, staCode: string, staName: string) => {
+      const boardPlace: TripPlace = {
+        title: `${staName}港鐵站`,
+        actualLocation: `${staName}港鐵站`,
+        verified: true,
+      };
+      setSegments((prev) => {
+        const updated = prev.map((seg) =>
+          seg.id === segmentId
+            ? {
+                ...seg,
+                kind: 'transit' as const,
+                transitMode: 'mtr' as const,
                 label: `${lineName}（${staName}）`,
                 mtrLine: lineCode,
                 mtrStation: staCode,
@@ -348,23 +373,30 @@ export const App: React.FC = () => {
                 busRoute: undefined,
                 busBound: undefined,
                 busStopId: undefined,
+                from: boardPlace,
               }
             : seg
-        )
-      );
+        );
+        return syncAdjacentWalkSegments(updated, segmentId, boardPlace, origin);
+      });
     },
-    []
+    [origin]
   );
 
   const handleSelectLrtForSegment = useCallback(
     (segmentId: string, _stationId: string, stationName: string) => {
-      setSegments((prev) =>
-        prev.map((seg) =>
+      const boardPlace: TripPlace = {
+        title: `${stationName}輕鐵站`,
+        actualLocation: `${stationName}輕鐵站`,
+        verified: true,
+      };
+      setSegments((prev) => {
+        const updated = prev.map((seg) =>
           seg.id === segmentId
             ? {
                 ...seg,
-                kind: 'transit',
-                transitMode: 'lrt',
+                kind: 'transit' as const,
+                transitMode: 'lrt' as const,
                 label: `輕鐵（${stationName}）`,
                 busOperator: undefined,
                 busRoute: undefined,
@@ -372,34 +404,46 @@ export const App: React.FC = () => {
                 busStopId: undefined,
                 mtrLine: undefined,
                 mtrStation: undefined,
+                from: boardPlace,
               }
             : seg
-        )
-      );
+        );
+        return syncAdjacentWalkSegments(updated, segmentId, boardPlace, origin);
+      });
     },
-    []
+    [origin]
   );
 
-  const handleSelectTramForSegment = useCallback((segmentId: string, stopName: string) => {
-    setSegments((prev) =>
-      prev.map((seg) =>
-        seg.id === segmentId
-          ? {
-              ...seg,
-              kind: 'transit',
-              transitMode: 'tram',
-              label: `電車（${stopName}・參考班次）`,
-              busOperator: undefined,
-              busRoute: undefined,
-              busBound: undefined,
-              busStopId: undefined,
-              mtrLine: undefined,
-              mtrStation: undefined,
-            }
-          : seg
-      )
-    );
-  }, []);
+  const handleSelectTramForSegment = useCallback(
+    (segmentId: string, stopName: string) => {
+      const boardPlace: TripPlace = {
+        title: `${stopName}電車站`,
+        actualLocation: `${stopName}電車站`,
+        verified: true,
+      };
+      setSegments((prev) => {
+        const updated = prev.map((seg) =>
+          seg.id === segmentId
+            ? {
+                ...seg,
+                kind: 'transit' as const,
+                transitMode: 'tram' as const,
+                label: `電車（${stopName}・參考班次）`,
+                busOperator: undefined,
+                busRoute: undefined,
+                busBound: undefined,
+                busStopId: undefined,
+                mtrLine: undefined,
+                mtrStation: undefined,
+                from: boardPlace,
+              }
+            : seg
+        );
+        return syncAdjacentWalkSegments(updated, segmentId, boardPlace, origin);
+      });
+    },
+    [origin]
+  );
 
   return (
     <div className="board-shell">
@@ -662,6 +706,7 @@ export const App: React.FC = () => {
       <SegmentModePickerSheet
         open={modePickerSegment !== null}
         segment={modePickerSegment}
+        segments={segments}
         origin={origin}
         destination={destination}
         busRows={sameStopRows}

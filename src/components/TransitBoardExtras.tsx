@@ -46,6 +46,84 @@ export function resolveSegmentTransitMode(segment: TripSegment): TransitModeKey 
   return 'bus';
 }
 
+/**
+ * 計算搜尋附近車站／候選路線嘅正確錨點座標：
+ * 跳過前置嘅「步行至…」分段：
+ * - 若係第一程公共交通，一律使用出發點（origin）座標
+ * - 若係轉乘（前面已有另一程公共交通），則使用上一程公共交通嘅落車站（to）座標
+ */
+export function resolveTransitSearchAnchor(
+  segments: TripSegment[] | undefined,
+  segmentId: string | undefined,
+  origin: TripPlace
+): TripPlace {
+  if (!segments || !segmentId) return origin;
+  const idx = segments.findIndex((s) => s.id === segmentId);
+  if (idx <= 0) return origin;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const prev = segments[i];
+    if (prev.kind === 'walk') continue;
+    if (
+      prev.kind === 'transit' &&
+      (typeof prev.to.lat === 'number' || Boolean(prev.to.actualLocation || prev.to.title))
+    ) {
+      return prev.to;
+    }
+    break;
+  }
+  return origin;
+}
+
+export function estimateWalkMinutesFromPlaces(from: TripPlace, to: TripPlace): number {
+  if (
+    typeof from.lat !== 'number' ||
+    typeof from.lng !== 'number' ||
+    typeof to.lat !== 'number' ||
+    typeof to.lng !== 'number'
+  ) {
+    return 5;
+  }
+  const distMeters = haversineMeters(from.lat, from.lng, to.lat, to.lng);
+  // 步行約 75 米／分鐘，最少 1 分鐘、最多 30 分鐘
+  return Math.max(1, Math.min(30, Math.round(distMeters / 75)));
+}
+
+/**
+ * 切換交通工具／上車站後，同步更新前後相鄰嘅步行分段起終點與預計時間。
+ */
+export function syncAdjacentWalkSegments(
+  segments: TripSegment[],
+  segmentId: string,
+  newBoardPlace: TripPlace,
+  origin: TripPlace,
+  newAlightPlace?: TripPlace
+): TripSegment[] {
+  const idx = segments.findIndex((s) => s.id === segmentId);
+  if (idx < 0) return segments;
+  const next = [...segments];
+  if (idx > 0 && next[idx - 1].kind === 'walk') {
+    const prevWalk = next[idx - 1];
+    const anchorFrom = idx === 1 ? origin : prevWalk.from;
+    next[idx - 1] = {
+      ...prevWalk,
+      from: anchorFrom,
+      to: newBoardPlace,
+      minutes: estimateWalkMinutesFromPlaces(anchorFrom, newBoardPlace),
+      label: `步行至${newBoardPlace.title}`,
+    };
+  }
+  if (newAlightPlace && idx < next.length - 1 && next[idx + 1].kind === 'walk') {
+    const nextWalk = next[idx + 1];
+    next[idx + 1] = {
+      ...nextWalk,
+      from: newAlightPlace,
+      minutes: estimateWalkMinutesFromPlaces(newAlightPlace, nextWalk.to),
+      label: `步行至${nextWalk.to.title}`,
+    };
+  }
+  return next;
+}
+
 const INK = '#141b34';
 const CREAM = '#fdf3d8';
 const ORANGE = '#f97316';
@@ -96,6 +174,7 @@ function findMatchingMtrStations(text: string): Array<{
 interface SegmentModePickerSheetProps {
   open: boolean;
   segment: TripSegment | null;
+  segments?: TripSegment[];
   origin: TripPlace;
   destination: TripPlace;
   busRows: NearbyBusBoardRow[];
@@ -117,6 +196,7 @@ interface SegmentModePickerSheetProps {
 export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
   open,
   segment,
+  segments,
   origin,
   destination,
   busRows,
@@ -135,33 +215,64 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
   const [lrtResult, setLrtResult] = useState<LrtStationScheduleResult | null>(null);
   const [lrtStatus, setLrtStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
   const [selectedLrtId, setSelectedLrtId] = useState('');
+  const [anchorBusRows, setAnchorBusRows] = useState<NearbyBusBoardRow[]>([]);
+  const [anchorBusState, setAnchorBusState] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
 
   useEffect(() => {
     if (open && segment) {
       setActiveMode(resolveSegmentTransitMode(segment));
       setSelectedMtrIdx(0);
+      setSelectedLrtId('');
     }
   }, [open, segment?.id]);
 
-  const anchorPlace = useMemo(() => {
-    if (!segment) return origin;
-    return typeof segment.from.lat === 'number' && typeof segment.from.lng === 'number'
-      ? segment.from
-      : origin;
-  }, [segment, origin]);
+  // 關鍵修正：搜尋錨點跳過前置「步行至…」分段（第一程交通一律由 origin 開始搜尋）
+  const anchorPlace = useMemo(
+    () => resolveTransitSearchAnchor(segments, segment?.id, origin),
+    [segments, segment?.id, origin]
+  );
 
   const anchorText = useMemo(
     () =>
-      [
-        segment?.from.actualLocation,
-        segment?.from.title,
-        origin.actualLocation,
-        origin.title,
-      ]
+      [anchorPlace.actualLocation, anchorPlace.title]
         .filter(Boolean)
         .join(' '),
-    [segment, origin]
+    [anchorPlace.actualLocation, anchorPlace.title]
   );
+
+  useEffect(() => {
+    if (!open || activeMode !== 'bus') return;
+    if (typeof anchorPlace.lat !== 'number' || typeof anchorPlace.lng !== 'number') {
+      setAnchorBusRows([]);
+      setAnchorBusState('unavailable');
+      return;
+    }
+    let cancelled = false;
+    setAnchorBusState('loading');
+    fetchNearbyBusBoardRoutes(anchorPlace.lat, anchorPlace.lng, new Date(), {
+      destLat: destination.lat,
+      destLng: destination.lng,
+      radiusMeters: 500,
+      maxStops: 8,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const rows = res.rows || [];
+        setAnchorBusRows(rows);
+        setAnchorBusState(rows.length > 0 ? 'live' : 'unavailable');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAnchorBusRows([]);
+        setAnchorBusState('unavailable');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeMode, anchorPlace.lat, anchorPlace.lng, destination.lat, destination.lng]);
+
+  const effectiveBusRows = anchorBusState === 'idle' ? busRows : anchorBusRows;
+  const effectiveBusState = anchorBusState === 'idle' ? busState : anchorBusState;
 
   const mtrMatches = useMemo(
     () => findMatchingMtrStations(anchorPlace.actualLocation || anchorPlace.title || ''),
@@ -290,7 +401,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
           <div>
             <div style={{ fontSize: 17, fontWeight: 900 }}>切換交通工具／路線</div>
             <div style={{ fontSize: 12, color: '#475569' }}>
-              {segment.from.title} → {destination.title}
+              搜尋起點：{anchorPlace.title} → {destination.title}
             </div>
           </div>
           <button
@@ -380,20 +491,20 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
           {activeMode === 'bus' && (
             <>
               <div style={{ fontWeight: 900, fontSize: 14 }}>同站候選巴士路線（500m 內）</div>
-              {busState === 'loading' && (
+              {effectiveBusState === 'loading' && (
                 <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>載入中…</div>
               )}
-              {busState === 'unavailable' && (
+              {effectiveBusState === 'unavailable' && (
                 <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
-                  暫無此交通工具路線或即時 ETA
+                  附近暫無此交通工具站點或暫無即時數據
                 </div>
               )}
-              {busState === 'idle' && busRows.length === 0 && (
+              {effectiveBusState === 'idle' && effectiveBusRows.length === 0 && (
                 <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
-                  暫無此交通工具路線（開始行程後會自動查詢附近實時班次）
+                  附近暫無此交通工具站點
                 </div>
               )}
-              {busRows.map((row) => {
+              {effectiveBusRows.map((row) => {
                 const selected = segment.busRoute === row.route && segment.busStopId === row.stopId;
                 return (
                   <button
@@ -439,7 +550,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
               <div style={{ fontWeight: 900, fontSize: 14 }}>港鐵車站與即時班次</div>
               {mtrMatches.length === 0 ? (
                 <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
-                  暫無此交通工具路線（此地點未配對到港鐵站）
+                  附近暫無此交通工具站點（此出發點未配對到港鐵站）
                 </div>
               ) : (
                 <>
@@ -524,7 +635,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
               <div style={{ fontWeight: 900, fontSize: 14 }}>附近輕鐵站與即時班次</div>
               {lrtMatches.length === 0 ? (
                 <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
-                  暫無此交通工具路線（附近 1.5km 內未有輕鐵站）
+                  附近暫無此交通工具站點（出發點 1.5km 內未有輕鐵站）
                 </div>
               ) : (
                 <>
@@ -601,7 +712,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
               </div>
               {tramMatches.length === 0 ? (
                 <div style={{ fontSize: 13, color: '#64748b', fontWeight: 700 }}>
-                  暫無此交通工具路線（附近 1km 內未有電車站）
+                  附近暫無此交通工具站點（出發點 1km 內未有電車站）
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
