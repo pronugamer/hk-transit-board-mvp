@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDownUp, ExternalLink, MapPin, RefreshCw, Search } from 'lucide-react';
 import {
+  fetchOnlineHkLocationCandidatesResult,
   searchLocalHkLocationCandidates,
   type HkLocationCandidate,
 } from './utils/hkLocations';
@@ -59,15 +60,49 @@ function PlaceSearchInput({
 }) {
   const [query, setQuery] = useState(value.title);
   const [open, setOpen] = useState(false);
+  const [onlineCandidates, setOnlineCandidates] = useState<HkLocationCandidate[]>([]);
 
   useEffect(() => {
     setQuery(value.title);
   }, [value.title]);
 
-  const candidates = useMemo(
+  const localCandidates = useMemo(
     () => (open ? searchLocalHkLocationCandidates(query, 6) : []),
     [open, query]
   );
+
+  useEffect(() => {
+    if (!open || query.trim().length < 2) {
+      setOnlineCandidates([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetchOnlineHkLocationCandidatesResult(query, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setOnlineCandidates(res.candidates.slice(0, 5));
+          }
+        })
+        .catch(() => undefined);
+    }, 350);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, query]);
+
+  const candidates = useMemo(() => {
+    const seen = new Set<string>();
+    const out: HkLocationCandidate[] = [];
+    for (const c of [...localCandidates, ...onlineCandidates]) {
+      const k = c.name.trim();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(c);
+    }
+    return out.slice(0, 8);
+  }, [localCandidates, onlineCandidates]);
 
   const pick = (c: HkLocationCandidate) => {
     onSelect({

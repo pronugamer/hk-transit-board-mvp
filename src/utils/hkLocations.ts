@@ -79,6 +79,11 @@ const HK_SEARCH_ALIASES: Array<[string, string]> = [
   ['地鐵', '港鐵'],
   ['mtr', '港鐵'],
   ['mrt', '港鐵'],
+  ['mk', '旺角'],
+  ['tst', '尖沙咀'],
+  ['tsw', '天水圍'],
+  ['cwb', '銅鑼灣'],
+  ['ssp', '深水埗'],
   ['紅van', '小巴'],
   ['綠van', '小巴'],
   ['van仔', '小巴'],
@@ -531,6 +536,43 @@ function getAllCuratedCandidates(): HkLocationCandidate[] {
     })
   );
 
+  // 常用街道／屋苑／地標本地快搜別名（第 1 層 0ms 子字串模糊匹配，補足站點表未覆蓋嘅熱門街名）
+  const localStreetLandmarks: HkLocationCandidate[] = [
+    {
+      id: 'local-chung-on-st',
+      name: '眾安街（荃灣）',
+      subtitle: '荃灣區 · 街道／商業區',
+      district: '荃灣',
+      category: 'landmark',
+      verified: true,
+      lat: 22.36999,
+      lng: 114.1168,
+      keywords: ['眾安', '眾安街', 'chung on', 'chung on street', '荃灣'],
+    },
+    {
+      id: 'local-tin-shing-court',
+      name: '天盛苑（天水圍）',
+      subtitle: '元朗區 · 居屋／商場',
+      district: '天水圍',
+      category: 'landmark',
+      verified: true,
+      lat: 22.4487,
+      lng: 114.00253,
+      keywords: ['天盛', '天盛苑', '天盛商場', 'tin shing', '天水圍', 'tsw'],
+    },
+    {
+      id: 'local-panda-hotel',
+      name: '悅來酒店／悅來坊（荃灣）',
+      subtitle: '荃灣區 · 酒店／商場',
+      district: '荃灣',
+      category: 'landmark',
+      verified: true,
+      lat: 22.36909,
+      lng: 114.12067,
+      keywords: ['悅來', '悅來酒店', '悅來坊', 'panda hotel', 'panda place', '荃灣'],
+    },
+  ];
+
   // All 68 verified HK Light Rail stations (505, 506P, 507, 610, 614, 614P, 615, 615P, 705, 706, 751, 751P, 761P)
   const lrtStationCandidates: HkLocationCandidate[] = HK_LRT_STATIONS.map((sta) => ({
     id: `lrt-${sta.id}`,
@@ -617,6 +659,7 @@ function getAllCuratedCandidates(): HkLocationCandidate[] {
   );
 
   cachedAllCuratedCandidates = [
+    ...localStreetLandmarks,
     ...mtrStationCandidates,
     ...lrtStationCandidates,
     ...tramStationCandidates,
@@ -853,7 +896,7 @@ export interface FetchOnlineHkLocationCandidatesResult {
  */
 const NOMINATIM_MIN_INTERVAL_MS = 1100;
 // v1 曾把 countrycodes=hk 的空結果快取 7 日。換鍵後舊的空快取不會再被讀取。
-const NOMINATIM_CACHE_STORAGE_KEY = 'hk_transit_location_online_cache_v1';
+const NOMINATIM_CACHE_STORAGE_KEY = 'hk_transit_location_online_cache_v3';
 const NOMINATIM_CACHE_MAX_ENTRIES = 50;
 const NOMINATIM_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const NOMINATIM_EMPTY_CACHE_TTL_MS = 2 * 60 * 1000;
@@ -1211,6 +1254,116 @@ export function mapNominatimSearchRows(
   return candidates;
 }
 
+export interface AlsSuggestedAddressPayload {
+  SuggestedAddress?: Array<{
+    Address?: {
+      PremisesAddress?: {
+        ChiPremisesAddress?: {
+          BuildingName?: string;
+          ChiStreet?: {
+            StreetName?: string;
+            BuildingNoFrom?: string;
+          };
+          ChiDistrict?: {
+            DcDistrict?: string;
+          };
+          Region?: string;
+        };
+        GeospatialInformation?: {
+          Latitude?: string | number;
+          Longitude?: string | number;
+        };
+      };
+    };
+  }>;
+}
+
+export function buildHkAlsSearchUrl(rawQuery: string, limit = 5): string {
+  const mappedQuery = applyHkSearchCharMap(rawQuery.trim());
+  const params = new URLSearchParams({
+    q: mappedQuery,
+    n: String(limit),
+  });
+  return `https://www.als.gov.hk/lookup?${params.toString()}`;
+}
+
+export function mapAlsSuggestedAddresses(
+  payload: AlsSuggestedAddressPayload | null | undefined
+): HkLocationCandidate[] {
+  const list = payload?.SuggestedAddress;
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const seen = new Set<string>();
+  const candidates: HkLocationCandidate[] = [];
+
+  list.forEach((entry, idx) => {
+    const prem = entry?.Address?.PremisesAddress;
+    const chi = prem?.ChiPremisesAddress;
+    if (!chi) return;
+    const building = (chi.BuildingName || '').trim();
+    const street = (chi.ChiStreet?.StreetName || '').trim();
+    const rawDistrict = (chi.ChiDistrict?.DcDistrict || '').trim();
+    const district =
+      inferHkDistrictFromText(`${building} ${street} ${rawDistrict}`) ||
+      rawDistrict.replace(/區$/, '').trim() ||
+      '香港';
+
+    const primaryName = building || street;
+    if (!primaryName) return;
+
+    const displayLabel =
+      district && district !== '香港' && !primaryName.includes(district)
+        ? `${primaryName}（${district}）`
+        : primaryName;
+    const dedupeKey = normalizeHkSearchText(displayLabel);
+    if (!dedupeKey || seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+
+    const lat = Number(prem?.GeospatialInformation?.Latitude);
+    const lng = Number(prem?.GeospatialInformation?.Longitude);
+    const subtitle = [rawDistrict || district, street !== primaryName ? street : '', '香港政府 ALS']
+      .filter(Boolean)
+      .join(' · ');
+
+    candidates.push({
+      id: `als-${idx}-${dedupeKey}`,
+      name: displayLabel,
+      subtitle,
+      district,
+      category: 'landmark',
+      verified: true,
+      lat: Number.isFinite(lat) ? lat : undefined,
+      lng: Number.isFinite(lng) ? lng : undefined,
+    });
+  });
+
+  return candidates;
+}
+
+async function fetchAlsHkLocationCandidates(
+  rawQuery: string,
+  signal?: AbortSignal
+): Promise<HkLocationCandidate[]> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 3500);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort);
+  try {
+    const res = await fetch(buildHkAlsSearchUrl(rawQuery, 5), {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as AlsSuggestedAddressPayload;
+    return mapAlsSuggestedAddresses(data);
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timeout);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 export async function fetchOnlineHkLocationCandidatesResult(
   rawQuery: string,
   signal?: AbortSignal
@@ -1225,6 +1378,16 @@ export async function fetchOnlineHkLocationCandidatesResult(
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { candidates: [], error: 'offline' };
   }
+
+  // 第 2 層優先：香港政府官方 ALS API（免費免 Key，100% 香港地址，無內地同名污染）
+  const alsCandidates = await fetchAlsHkLocationCandidates(q, signal);
+  if (signal?.aborted) return { candidates: [], error: null };
+  if (alsCandidates.length > 0) {
+    setCachedOnlineCandidates(cacheKey, alsCandidates);
+    return { candidates: alsCandidates, error: null };
+  }
+
+  // 備援：若 ALS 失敗或無結果，才 fallback 至 Nominatim
   if (Date.now() < nominatimRateLimitedUntil) {
     return { candidates: [], error: 'rate_limited' };
   }
