@@ -24,9 +24,11 @@ import {
   StationArrivalBoard,
   TRANSIT_MODE_META,
   resolveSegmentTransitMode,
+  resolveTransitSearchAnchor,
   syncAdjacentWalkSegments,
   type TransitModeKey,
 } from './components/TransitBoardExtras';
+import { resolveLiveBusRouteMeta } from './utils/hkRouteMatcher';
 
 type Screen = 'setup' | 'custom' | 'live';
 type SameStopState = 'idle' | 'loading' | 'live' | 'unavailable';
@@ -241,10 +243,7 @@ export const App: React.FC = () => {
       setSameStopState('idle');
       return;
     }
-    const anchor =
-      typeof currentSeg.from.lat === 'number' && typeof currentSeg.from.lng === 'number'
-        ? currentSeg.from
-        : origin;
+    const anchor = resolveTransitSearchAnchor(segments, currentSeg.id, origin);
 
     if (typeof anchor.lat !== 'number' || typeof anchor.lng !== 'number') {
       setSameStopRows([]);
@@ -279,37 +278,55 @@ export const App: React.FC = () => {
   }, [screen, currentSeg?.id, currentSeg?.kind, origin.lat, origin.lng, destination.lat, destination.lng, refreshTick]);
 
   useEffect(() => {
-    if (screen !== 'live' || !currentSeg?.busStopId || !currentSeg.busRoute || !currentSeg.busOperator) {
+    if (screen !== 'live' || !currentSeg?.busRoute || !currentSeg.busOperator) {
       setSelectedEtaText('');
       return;
     }
     let cancelled = false;
-    fetchBusStopEta(
-      currentSeg.busOperator,
-      currentSeg.busStopId,
-      currentSeg.busRoute,
-      currentSeg.busBound ?? 'outbound'
-    )
-      .then((res) => {
-        if (cancelled) return;
-        if (!res.ok || res.slots.length === 0) {
-          setSelectedEtaText('暫無實時班次');
-          return;
-        }
-        setSelectedEtaText(
-          res.slots
-            .slice(0, 3)
-            .map((s) => `${s.hm} (${s.isImmediate ? '即將到達' : `${s.minutesAway} 分鐘`})`)
-            .join(' · ')
-        );
+    const formatSlots = (slots: Array<{ hm: string; minutesAway: number; isImmediate?: boolean }>) =>
+      slots
+        .slice(0, 3)
+        .map((s) => `${s.hm} (${s.isImmediate ? '即將到達' : `${s.minutesAway} 分鐘`})`)
+        .join(' · ');
+
+    if (currentSeg.busStopId) {
+      fetchBusStopEta(
+        currentSeg.busOperator,
+        currentSeg.busStopId,
+        currentSeg.busRoute,
+        currentSeg.busBound ?? 'outbound'
+      )
+        .then((res) => {
+          if (cancelled) return;
+          setSelectedEtaText(res.ok && res.slots.length > 0 ? formatSlots(res.slots) : '暫無實時班次');
+        })
+        .catch(() => {
+          if (!cancelled) setSelectedEtaText('暫無實時班次');
+        });
+    } else {
+      resolveLiveBusRouteMeta({
+        operator: currentSeg.busOperator,
+        route: currentSeg.busRoute,
+        preferredBound: currentSeg.busBound,
+        originInfo: origin,
+        destInfo: destination,
       })
-      .catch(() => {
-        if (!cancelled) setSelectedEtaText('暫無實時班次');
-      });
+        .then((meta) => {
+          if (cancelled || !meta.ok || !meta.boardStopId) return null;
+          return fetchBusStopEta(meta.operator, meta.boardStopId, meta.route, meta.bound);
+        })
+        .then((res) => {
+          if (cancelled) return;
+          setSelectedEtaText(res && res.ok && res.slots.length > 0 ? formatSlots(res.slots) : '暫無實時班次');
+        })
+        .catch(() => {
+          if (!cancelled) setSelectedEtaText('暫無實時班次');
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [screen, currentSeg?.busOperator, currentSeg?.busRoute, currentSeg?.busStopId, currentSeg?.busBound, refreshTick]);
+  }, [screen, currentSeg?.busOperator, currentSeg?.busRoute, currentSeg?.busStopId, currentSeg?.busBound, origin, destination, refreshTick]);
 
   const handleSelectSegmentMode = useCallback((segmentId: string, mode: TransitModeKey) => {
     setSegments((prev) =>
@@ -691,8 +708,13 @@ export const App: React.FC = () => {
                 <div className="muted">暫無同站實時班次（unavailable）</div>
               )}
               {sameStopState === 'live' && (() => {
-                const verifiedRows = sameStopRows.filter((r) => r.isDirectMatch);
-                const otherRows = sameStopRows.filter((r) => !r.isDirectMatch);
+                const activeRouteUpper = (currentSeg?.busRoute || '').trim().toUpperCase();
+                const isActiveRow = (r: NearbyBusBoardRow) =>
+                  Boolean(activeRouteUpper && r.route.toUpperCase() === activeRouteUpper);
+                const verifiedRows = sameStopRows.filter((r) => r.isDirectMatch || isActiveRow(r));
+                const otherRows = sameStopRows.filter((r) => !r.isDirectMatch && !isActiveRow(r));
+                const hasActiveInList = sameStopRows.some(isActiveRow);
+
                 const renderRow = (row: NearbyBusBoardRow, verified: boolean) => (
                   <button
                     key={row.key}
@@ -705,7 +727,11 @@ export const App: React.FC = () => {
                       <strong style={{ fontSize: 14 }}>
                         {row.route}{' '}
                         <span style={{ fontSize: 12, color: verified ? '#15803d' : '#b45309' }}>
-                          {verified ? '· 已核實直達' : `· 往${row.destTc}（未核實往目的地）`}
+                          {verified
+                            ? row.isDirectMatch
+                              ? '· 已核實直達'
+                              : `· 目前選定路線（往${row.destTc}）`
+                            : `· 往${row.destTc}（未核實往目的地）`}
                         </span>
                       </strong>
                       <div className="muted">
@@ -725,13 +751,25 @@ export const App: React.FC = () => {
                 );
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {activeRouteUpper && !hasActiveInList && (
+                      <div className="seg-row active">
+                        <div>
+                          <strong style={{ fontSize: 14 }}>
+                            {activeRouteUpper} · 目前選定路線
+                          </strong>
+                          <div className="muted">
+                            {currentSeg.from.title} · {selectedEtaText || '暫無實時班次'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     {verifiedRows.length > 0 ? (
                       verifiedRows.slice(0, 8).map((row) => renderRow(row, true))
-                    ) : (
+                    ) : !activeRouteUpper ? (
                       <div style={{ fontSize: 12, fontWeight: 800, color: '#b45309' }}>
                         暫無已核實直達「{destination.title}」嘅附近巴士路線
                       </div>
-                    )}
+                    ) : null}
                     {otherRows.length > 0 && (
                       <details>
                         <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 800, color: '#475569' }}>
