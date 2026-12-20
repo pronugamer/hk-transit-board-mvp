@@ -479,11 +479,13 @@ export const App: React.FC = () => {
         <>
           {screen !== 'live' && (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }} role="group" aria-label="模式">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }} role="group" aria-label="模式">
                 <button
                   type="button"
                   className="btn"
                   style={{
+                    padding: '6px 10px',
+                    fontSize: 13,
                     background: screen === 'setup' ? '#fdf3d8' : '#2b3358',
                     color: screen === 'setup' ? '#141b34' : '#cbd5e1',
                     borderColor: screen === 'setup' ? '#f97316' : '#141b34',
@@ -496,6 +498,8 @@ export const App: React.FC = () => {
                   type="button"
                   className="btn"
                   style={{
+                    padding: '6px 10px',
+                    fontSize: 13,
                     background: screen === 'custom' ? '#fdf3d8' : '#2b3358',
                     color: screen === 'custom' ? '#141b34' : '#cbd5e1',
                     borderColor: screen === 'custom' ? '#f97316' : '#141b34',
@@ -507,11 +511,17 @@ export const App: React.FC = () => {
               </div>
 
               {screen === 'setup' && (
-                <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10 }}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}>
                     <PlaceSearchInput label="起點" value={origin} onSelect={setOrigin} />
-                    <button type="button" className="btn" onClick={swapEndpoints} aria-label="對調起點與目的地">
-                      <ArrowDownUp size={16} />
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: '7px 8px', flexShrink: 0 }}
+                      onClick={swapEndpoints}
+                      aria-label="對調起點與目的地"
+                    >
+                      <ArrowDownUp size={14} />
                     </button>
                     <PlaceSearchInput label="目的地" value={destination} onSelect={setDestination} />
                   </div>

@@ -2030,17 +2030,33 @@ export function getRecommendedHkRoutes(
     : 20;
 
   if (oMtr) {
-    const sameLine = dMtr ? oMtr.lineCode === dMtr.lineCode : false;
-    const mtrMeta = getMtrLineMeta(oMtr.lineCode);
-    const oIdx = mtrMeta?.stations.findIndex((s) => s.code === oMtr.staCode) ?? -1;
+    // 若起訖兩站共用同一條港鐵線（例如 美孚 MEF ＋ 天水圍 TSW 共用屯馬線 TML），
+    // 優先切換至共用路線，避免誤出第一條線（例如荃灣線）。
+    let resolvedOMtr = oMtr;
+    let resolvedDMtr = dMtr;
+    if (dMtr) {
+      const sharedLine = HK_MTR_LINES.find(
+        (line) =>
+          line.stations.some((s) => s.code === oMtr.staCode) &&
+          line.stations.some((s) => s.code === dMtr.staCode)
+      );
+      if (sharedLine) {
+        resolvedOMtr = { ...oMtr, lineCode: sharedLine.code, lineName: sharedLine.nameTc };
+        resolvedDMtr = { ...dMtr, lineCode: sharedLine.code, lineName: sharedLine.nameTc };
+      }
+    }
+
+    const sameLine = resolvedDMtr ? resolvedOMtr.lineCode === resolvedDMtr.lineCode : false;
+    const mtrMeta = getMtrLineMeta(resolvedOMtr.lineCode);
+    const oIdx = mtrMeta?.stations.findIndex((s) => s.code === resolvedOMtr.staCode) ?? -1;
     const dIdx =
-      dMtr && sameLine
-        ? mtrMeta?.stations.findIndex((s) => s.code === dMtr.staCode) ?? -1
+      resolvedDMtr && sameLine
+        ? mtrMeta?.stations.findIndex((s) => s.code === resolvedDMtr.staCode) ?? -1
         : -1;
     let dir: MtrDirectionPref = 'all';
-    let dirDest = dMtr ? dMtr.staName.replace(/站$/, '') : dLabel || '目的地';
+    let dirDest = resolvedDMtr ? resolvedDMtr.staName.replace(/站$/, '') : dLabel || '目的地';
     if (sameLine && mtrMeta && oIdx >= 0 && dIdx >= 0 && oIdx !== dIdx) {
-      if (oMtr.lineCode === 'TML') {
+      if (resolvedOMtr.lineCode === 'TML') {
         // Real TML API direction: UP = towards TUM (lower index), DOWN = towards WKS (higher index)
         dir = dIdx < oIdx ? 'UP' : 'DOWN';
         dirDest = dir === 'UP' ? '屯門' : '烏溪沙';
@@ -2051,37 +2067,85 @@ export function getRecommendedHkRoutes(
             ? mtrMeta.stations[mtrMeta.stations.length - 1].nameTc
             : mtrMeta.stations[0].nameTc;
       }
-    } else if (oMtr.lineCode === 'TML') {
+    } else if (resolvedOMtr.lineCode === 'TML') {
       const goingWest = ['tsw', 'kt', 'yl', 'tm', 'lantau'].includes(dReg);
       dir = goingWest ? 'UP' : 'DOWN';
       dirDest = goingWest ? '屯門' : '烏溪沙';
     } else if (mtrMeta) {
-      dirDest = `${dLabel || dMtr?.staName.replace(/站$/, '') || '目的地'}方向`;
+      dirDest = `${dLabel || resolvedDMtr?.staName.replace(/站$/, '') || '目的地'}方向`;
     }
 
-    routes.push(
-      buildMtrOption({
-        id: `rec-dyn-mtr-${oMtr.lineCode}-${oMtr.staCode}`,
-        lineCode: oMtr.lineCode,
-        staCode: oMtr.staCode,
-        direction: dir,
-        directionDest: dirDest,
-        boardStop: oMtr.staName,
-        alightStop: dMtr?.staName || (dLabel ? `${dLabel}附近站` : '目的地附近站'),
-        rideMinutes: estRide,
-        corridors: [
-          oMtr.lineName,
-          oLabel,
-          dLabel,
-          oMtr.staName,
-          dMtr?.staName || '',
-        ].filter(Boolean),
-        subtitle:
-          sameLine && dMtr
-            ? `${oMtr.lineName}直達 ${dMtr.staName}`
-            : `${oMtr.lineName}往 ${dMtr?.staName || dLabel || '目的地'}`,
-      })
-    );
+    const mtrOption = buildMtrOption({
+      id: `rec-dyn-mtr-${resolvedOMtr.lineCode}-${resolvedOMtr.staCode}`,
+      lineCode: resolvedOMtr.lineCode,
+      staCode: resolvedOMtr.staCode,
+      direction: dir,
+      directionDest: dirDest,
+      boardStop: resolvedOMtr.staName,
+      alightStop: resolvedDMtr?.staName || (dLabel ? `${dLabel}附近站` : '目的地附近站'),
+      rideMinutes: estRide,
+      corridors: [
+        resolvedOMtr.lineName,
+        oLabel,
+        dLabel,
+        resolvedOMtr.staName,
+        resolvedDMtr?.staName || '',
+      ].filter(Boolean),
+      subtitle:
+        sameLine && resolvedDMtr
+          ? `${resolvedOMtr.lineName}直達 ${resolvedDMtr.staName}`
+          : `${resolvedOMtr.lineName}往 ${resolvedDMtr?.staName || dLabel || '目的地'}`,
+    });
+
+    // 若目的地附近以輕鐵為主且落車站為港鐵輕鐵轉乘站（如天水圍／兆康／屯門／元朗），
+    // 自動補上「轉乘輕鐵 → 步行至目的地」分段建議（唔硬編假到達時間）。
+    const LRT_INTERCHANGE_MAP: Record<string, string> = {
+      TSW: '天水圍',
+      TUM: '屯門',
+      SHK: '兆康',
+      YUL: '元朗',
+    };
+    const interchangeName = resolvedDMtr ? LRT_INTERCHANGE_MAP[resolvedDMtr.staCode] : undefined;
+    if (
+      dLrt &&
+      interchangeName &&
+      resolvedDMtr &&
+      !dLrt.nameTc.includes(interchangeName) &&
+      dLrt.nameTc !== resolvedDMtr.staName.replace(/站$/, '')
+    ) {
+      const fromLrt = matchLrtStationFromText(interchangeName);
+      const lrtPaths = fromLrt ? findLrtPathsBetween(fromLrt.id, dLrt.id, 1) : [];
+      const firstLrt = lrtPaths[0]?.legs[0];
+      const lrtLeg: CommuteLeg = {
+        id: `rec-dyn-lrt-${dLrt.id}`,
+        mode: 'lrt',
+        lineName: firstLrt ? `輕鐵 ${firstLrt.routeNo}` : '輕鐵轉乘',
+        boardStop: fromLrt ? `${fromLrt.nameTc}輕鐵站` : `${interchangeName}輕鐵站`,
+        alightStop: `${dLrt.nameTc}輕鐵站`,
+        rideMinutes: firstLrt ? Math.max(3, Math.round(firstLrt.rideMinutes)) : 0,
+        headwayMinutes: 0,
+        lrtRoute: firstLrt?.routeNo,
+        lrtBoardId: fromLrt?.id,
+        lrtAlightId: dLrt.id,
+      };
+      const walkIdx = mtrOption.legs.length - 1;
+      if (walkIdx >= 0 && mtrOption.legs[walkIdx].mode === 'walk') {
+        const finalWalk = mtrOption.legs[walkIdx];
+        mtrOption.legs.splice(walkIdx, 1, lrtLeg, {
+          ...finalWalk,
+          boardStop: `${dLrt.nameTc}輕鐵站`,
+          lineName: `步行至${dLabel || '目的地'}`,
+        });
+      } else {
+        mtrOption.legs.push(lrtLeg);
+      }
+      mtrOption.subtitle = `${resolvedOMtr.lineName}往 ${resolvedDMtr.staName} 轉乘${
+        firstLrt ? `輕鐵 ${firstLrt.routeNo}` : '輕鐵'
+      }往 ${dLrt.nameTc}`;
+      mtrOption.corridors.push('輕鐵轉乘', dLrt.nameTc);
+    }
+
+    routes.push(mtrOption);
   }
 
   // Pick a real HK bus route (from IndexedDB offline pack first if downloaded, else regional trunk bus)
