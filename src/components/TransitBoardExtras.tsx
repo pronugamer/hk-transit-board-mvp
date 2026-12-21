@@ -285,6 +285,14 @@ const INK = '#141b34';
 const CREAM = '#fdf3d8';
 const ORANGE = '#f97316';
 
+function formatDisplayStopName(raw: string): string {
+  return (raw || '')
+    .replace(/,\s*/g, ', ')
+    .replace(/，\s*/g, '， ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function formatDestDirection(raw?: string): string {
   const cleaned = (raw || '').trim().replace(/^往\s*/, '');
   return cleaned ? `往${cleaned}` : '—';
@@ -1161,6 +1169,8 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
     lng: 114.1694,
   });
   const [isUsingLocation, setIsUsingLocation] = useState(false);
+  const [onlyWithEta, setOnlyWithEta] = useState(false);
+  const [busLastUpdatedAt, setBusLastUpdatedAt] = useState<number | null>(null);
   const [busRows, setBusRows] = useState<NearbyBusBoardRow[]>([]);
   const [nlbNearbyRows, setNlbNearbyRows] = useState<Array<{ key: string; route: NlbRouteEntry; stop: NlbStopOption; distanceMeters: number; slots: NormalizedEtaSlot[] }>>([]);
   const [directBusCards, setDirectBusCards] = useState<DirectBusRouteCard[]>([]);
@@ -1333,13 +1343,14 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
     for (const s of list) nameCounts.set(s.stopNameTc, (nameCounts.get(s.stopNameTc) || 0) + 1);
     const nameSeen = new Map<string, number>();
     return list.map((s) => {
+      const cleanName = formatDisplayStopName(s.stopNameTc);
       const dup = (nameCounts.get(s.stopNameTc) || 0) > 1;
-      if (!dup) return { ...s, chipLabel: s.stopNameTc };
+      if (!dup) return { ...s, chipLabel: cleanName };
       const idx = nameSeen.get(s.stopNameTc) || 0;
       nameSeen.set(s.stopNameTc, idx + 1);
       const topDir = Array.from(s.dirs)[0];
       const suffix = topDir ? `往${topDir}` : String.fromCharCode(65 + idx);
-      return { ...s, chipLabel: `${s.stopNameTc} (${suffix})` };
+      return { ...s, chipLabel: `${cleanName} (${suffix})` };
     });
   }, [busRows]);
 
@@ -1374,7 +1385,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
     filteredBusRows.length === 0 &&
     filteredNlbNearbyRows.length === 0;
 
-  // 當用戶輸入明確巴士路線號（例如 69m / N269 / 30），但目前 400m 內搵唔到時，自動解鎖查詢全港路線（九巴／城巴／嶼巴）
+  // 當用戶輸入明確巴士路線號（例如 1 / 101 / A11），但目前 400m 內搵唔到時，自動解鎖查詢全港路線（九巴／城巴／嶼巴）
   useEffect(() => {
     if (!needDirectRouteFallback) {
       setDirectBusCards([]);
@@ -1733,6 +1744,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         .then((res) => {
           if (cancelled) return;
           setBusRows(res.rows || []);
+          setBusLastUpdatedAt(Date.now());
           setStatus(res.rows && res.rows.length > 0 ? 'live' : 'unavailable');
         })
         .catch(() => {
@@ -2388,28 +2400,9 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
               type="text"
               value={busFilter}
               onChange={(e) => setBusFilter(e.target.value)}
-              placeholder="輸入路線號／站名（如：69m、N269、30）"
+              placeholder="輸入路線號／站名（如：1、101、A11）"
               style={{ flex: 1, minWidth: 0, border: `2px solid ${INK}`, background: '#fff', padding: '6px 10px', fontSize: 12, fontWeight: 700 }}
             />
-            {isUsingLocation && (
-              <button
-                type="button"
-                onClick={handleClearLocation}
-                style={{
-                  border: `2px solid ${INK}`,
-                  background: '#fff',
-                  color: INK,
-                  fontSize: 11,
-                  fontWeight: 900,
-                  padding: '5px 8px',
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
-              >
-                清除定位
-              </button>
-            )}
           </div>
           {uniqueBusStops.length > 1 && (
             <div
@@ -2446,6 +2439,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                   <button
                     key={st.stopId}
                     type="button"
+                    title={st.chipLabel}
                     onClick={() => setSelectedBusStopId(st.stopId)}
                     style={{
                       border: `2px solid ${active ? ORANGE : INK}`,
@@ -2457,6 +2451,9 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                       cursor: 'pointer',
                       whiteSpace: 'nowrap',
                       flexShrink: 0,
+                      maxWidth: 180,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
                     }}
                   >
                     {st.chipLabel}
@@ -2535,8 +2532,72 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
               </button>
             </div>
           ) : (
-            <div style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>
-              目前顯示：{busCenter.name} 附近 400m 巴士實時 ETA（共 {filteredBusRows.length + filteredNlbNearbyRows.length} 項）
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>
+                目前顯示：{busCenter.name} 附近 400m 巴士實時 ETA（共{' '}
+                {(onlyWithEta ? filteredBusRows.filter((r) => r.slots.length > 0) : filteredBusRows).length +
+                  (onlyWithEta ? filteredNlbNearbyRows.filter((r) => r.slots.length > 0) : filteredNlbNearbyRows).length}{' '}
+                項）
+                {busLastUpdatedAt !== null ? ` · ${formatHmFromMs(busLastUpdatedAt)} 更新` : ''}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  aria-pressed={onlyWithEta}
+                  onClick={() => setOnlyWithEta((v) => !v)}
+                  style={{
+                    border: `1.5px solid ${onlyWithEta ? ORANGE : INK}`,
+                    background: onlyWithEta ? ORANGE : '#fff',
+                    color: onlyWithEta ? '#fff' : INK,
+                    fontSize: 11,
+                    fontWeight: 800,
+                    padding: '2px 6px',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  只看有班次
+                </button>
+                {isUsingLocation && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleClearLocation}
+                      style={{
+                        border: `1.5px solid ${INK}`,
+                        background: '#fff',
+                        color: INK,
+                        fontSize: 11,
+                        fontWeight: 900,
+                        padding: '2px 6px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      清除定位
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearLocation}
+                      style={{
+                        border: `1.5px solid #1d4ed8`,
+                        background: '#dbeafe',
+                        color: '#1e3a8a',
+                        fontSize: 11,
+                        fontWeight: 900,
+                        padding: '2px 6px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      查全港
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -2610,7 +2671,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                 {status === 'loading' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>載入即時 ETA…</div>}
                 {status === 'unavailable' && filteredNlbNearbyRows.length === 0 && (
                   <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>
-                    暫無附近巴士實時班次（可輸入路線號如 69m 查全港）
+                    暫無附近巴士實時班次（可輸入路線號如 101 查全港）
                   </div>
                 )}
                 {status === 'live' && filteredBusRows.length === 0 && filteredNlbNearbyRows.length === 0 && (
@@ -2618,7 +2679,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                     未有符合「{busFilter}」嘅路線／站點
                   </div>
                 )}
-                {filteredBusRows.slice(0, selectedBusStopId ? 50 : 20).map((row) => (
+                {(onlyWithEta ? filteredBusRows.filter((r) => r.slots.length > 0) : filteredBusRows).slice(0, selectedBusStopId ? 50 : 20).map((row) => (
                   <div
                     key={row.key}
                     style={{
@@ -2639,6 +2700,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
+                          flexWrap: 'wrap',
                           gap: 4,
                           background: 'transparent',
                           border: 'none',
@@ -2668,9 +2730,6 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                             fontWeight: 800,
                             fontSize: 12,
                             color: '#334155',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
                           }}
                         >
                           {row.destTc && row.destTc !== '未知方向'
@@ -2695,7 +2754,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                             cursor: 'pointer',
                           }}
                         >
-                          {row.stopNameTc}
+                          {formatDisplayStopName(row.stopNameTc)}
                         </button>
                         {row.stopSeq ? ` · 第${row.stopSeq}站` : ''}
                       </div>
@@ -2721,7 +2780,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                     </button>
                   </div>
                 ))}
-                {filteredNlbNearbyRows.map((nlb) => (
+                {(onlyWithEta ? filteredNlbNearbyRows.filter((r) => r.slots.length > 0) : filteredNlbNearbyRows).map((nlb) => (
                   <div
                     key={nlb.key}
                     style={{
@@ -2782,9 +2841,6 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                             fontWeight: 800,
                             fontSize: 12,
                             color: '#334155',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
                           }}
                         >
                           {formatDestDirection(nlb.route.destTc)}
