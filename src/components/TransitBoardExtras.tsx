@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   HK_MTR_LINES,
+  fetchBusStopEta,
   fetchKmbRouteStopsWithCoords,
   fetchLrtNextTrains,
   fetchMtrNextTrains,
@@ -1126,6 +1127,13 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
     lng: 114.1694,
   });
   const [busRows, setBusRows] = useState<NearbyBusBoardRow[]>([]);
+  const [selectedBusStopId, setSelectedBusStopId] = useState<string | null>(null);
+  const [selectedBusRoute, setSelectedBusRoute] = useState<NearbyBusBoardRow | null>(null);
+  const [routeDetailStops, setRouteDetailStops] = useState<Array<{ stopId: string; nameTc: string; seq: number }>>([]);
+  const [routeDetailStopsStatus, setRouteDetailStopsStatus] = useState<'idle' | 'loading' | 'loaded' | 'unavailable'>('idle');
+  const [routeDetailSlots, setRouteDetailSlots] = useState<Array<{ hm: string; minutesAway: number; isImmediate?: boolean }>>([]);
+  const [routeDetailEtaStatus, setRouteDetailEtaStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
+  const [routeDetailTick, setRouteDetailTick] = useState(0);
   const [tramQuery, setTramQuery] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
   const [tick, setTick] = useState(0);
@@ -1211,6 +1219,8 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         if (mode === 'bus') {
           setBusCenter({ name: '目前位置附近', lat, lng });
           setBusQuery('');
+          setSelectedBusStopId(null);
+          setSelectedBusRoute(null);
           setTick((v) => v + 1);
           setLocateMsg({
             text: '已定位目前位置附近（顯示 400m 內巴士站）',
@@ -1232,16 +1242,117 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
     );
   };
 
+  const uniqueBusStops = useMemo(() => {
+    const map = new Map<string, { stopId: string; stopNameTc: string; distanceMeters: number; dirs: Set<string>; count: number }>();
+    for (const r of busRows) {
+      const existing = map.get(r.stopId);
+      if (!existing) {
+        const dirs = new Set<string>();
+        if (r.destTc && r.destTc !== '未知方向') dirs.add(r.destTc);
+        map.set(r.stopId, {
+          stopId: r.stopId,
+          stopNameTc: r.stopNameTc,
+          distanceMeters: r.distanceMeters,
+          dirs,
+          count: 1,
+        });
+      } else {
+        existing.count += 1;
+        if (r.destTc && r.destTc !== '未知方向') existing.dirs.add(r.destTc);
+      }
+    }
+    const list = Array.from(map.values()).sort((a, b) => a.distanceMeters - b.distanceMeters);
+    const nameCounts = new Map<string, number>();
+    for (const s of list) nameCounts.set(s.stopNameTc, (nameCounts.get(s.stopNameTc) || 0) + 1);
+    const nameSeen = new Map<string, number>();
+    return list.map((s) => {
+      const dup = (nameCounts.get(s.stopNameTc) || 0) > 1;
+      if (!dup) return { ...s, chipLabel: s.stopNameTc };
+      const idx = nameSeen.get(s.stopNameTc) || 0;
+      nameSeen.set(s.stopNameTc, idx + 1);
+      const topDir = Array.from(s.dirs)[0];
+      const suffix = topDir ? `往${topDir}` : String.fromCharCode(65 + idx);
+      return { ...s, chipLabel: `${s.stopNameTc} (${suffix})` };
+    });
+  }, [busRows]);
+
+  const selectedBusStopMeta = useMemo(
+    () => (selectedBusStopId ? uniqueBusStops.find((s) => s.stopId === selectedBusStopId) ?? null : null),
+    [uniqueBusStops, selectedBusStopId]
+  );
+
   const filteredBusRows = useMemo(() => {
     const q = busFilter.trim().toUpperCase();
-    if (!q) return busRows;
-    return busRows.filter(
-      (r) =>
+    return busRows.filter((r) => {
+      if (selectedBusStopId && r.stopId !== selectedBusStopId) return false;
+      if (!q) return true;
+      return (
         r.route.toUpperCase().includes(q) ||
         r.stopNameTc.toUpperCase().includes(q) ||
         r.stopId.toUpperCase().includes(q)
-    );
-  }, [busRows, busFilter]);
+      );
+    });
+  }, [busRows, busFilter, selectedBusStopId]);
+
+  useEffect(() => {
+    if (!selectedBusRoute) {
+      setRouteDetailStops([]);
+      setRouteDetailStopsStatus('idle');
+      setRouteDetailSlots([]);
+      setRouteDetailEtaStatus('idle');
+      return;
+    }
+    let cancelled = false;
+    setRouteDetailSlots(selectedBusRoute.slots || []);
+    setRouteDetailEtaStatus('loading');
+    fetchBusStopEta(
+      selectedBusRoute.operator,
+      selectedBusRoute.stopId,
+      selectedBusRoute.route,
+      selectedBusRoute.bound
+    )
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.slots.length > 0) {
+          setRouteDetailSlots(res.slots);
+          setRouteDetailEtaStatus('live');
+        } else {
+          setRouteDetailSlots([]);
+          setRouteDetailEtaStatus('unavailable');
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRouteDetailEtaStatus('unavailable');
+      });
+
+    if (selectedBusRoute.operator === 'kmb') {
+      setRouteDetailStopsStatus('loading');
+      fetchKmbRouteStopsWithCoords(selectedBusRoute.route, selectedBusRoute.bound, '1')
+        .then((list) => {
+          if (cancelled) return;
+          if (list.length > 0) {
+            setRouteDetailStops(list.map((s) => ({ stopId: s.stopId, nameTc: s.nameTc, seq: s.seq })));
+            setRouteDetailStopsStatus('loaded');
+          } else {
+            setRouteDetailStops([]);
+            setRouteDetailStopsStatus('unavailable');
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setRouteDetailStops([]);
+          setRouteDetailStopsStatus('unavailable');
+        });
+    } else {
+      setRouteDetailStops([]);
+      setRouteDetailStopsStatus('unavailable');
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedBusRoute, routeDetailTick]);
 
   const selectedMtrLine = useMemo(
     () => HK_MTR_LINES.find((l) => l.code === mtrLineCode) || HK_MTR_LINES[0],
@@ -1317,6 +1428,8 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
     if (typeof c.lat === 'number' && typeof c.lng === 'number') {
       setBusCenter({ name: c.name, lat: c.lat, lng: c.lng });
       setBusQuery(c.name);
+      setSelectedBusStopId(null);
+      setSelectedBusRoute(null);
     }
   };
 
@@ -1416,7 +1529,10 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
             <button
               key={opt.key}
               type="button"
-              onClick={() => setMode(opt.key as Exclude<TransitModeKey, 'walk'>)}
+              onClick={() => {
+                setMode(opt.key as Exclude<TransitModeKey, 'walk'>);
+                setSelectedBusRoute(null);
+              }}
               style={{
                 border: `2px solid ${active ? ORANGE : INK}`,
                 background: active ? opt.color : '#fff',
@@ -1569,7 +1685,161 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         </div>
       )}
 
-      {mode === 'bus' && (
+      {mode === 'bus' && selectedBusRoute ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => setSelectedBusRoute(null)}
+              style={{
+                border: `2px solid ${INK}`,
+                background: '#fff',
+                color: INK,
+                fontWeight: 900,
+                fontSize: 12,
+                padding: '5px 8px',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              ← 返回列表
+            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <span
+                style={{
+                  border: `2px solid ${INK}`,
+                  background: '#1d4ed8',
+                  color: '#fff',
+                  fontWeight: 900,
+                  fontSize: 13,
+                  padding: '2px 7px',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {selectedBusRoute.route}
+              </span>
+              <span style={{ fontSize: 12, fontWeight: 900, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {selectedBusRoute.destTc && selectedBusRoute.destTc !== '未知方向'
+                  ? formatDestDirection(selectedBusRoute.destTc)
+                  : '方向未知'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRouteDetailTick((v) => v + 1)}
+              style={{
+                border: `2px solid ${INK}`,
+                background: '#fff',
+                color: INK,
+                fontWeight: 800,
+                fontSize: 11,
+                padding: '5px 7px',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              重新整理
+            </button>
+          </div>
+
+          <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 13, fontWeight: 900, color: INK }}>
+                {selectedBusRoute.stopNameTc}
+                {selectedBusRoute.stopSeq ? `（第${selectedBusRoute.stopSeq}站）` : ''}
+              </div>
+              <span style={{ fontSize: 11, fontWeight: 800, color: '#64748b', whiteSpace: 'nowrap' }}>
+                {selectedBusRoute.operator === 'kmb' ? '九巴' : '城巴'}
+              </span>
+            </div>
+            {routeDetailEtaStatus === 'loading' && (
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#64748b' }}>更新即時 ETA…</div>
+            )}
+            {routeDetailEtaStatus === 'unavailable' && (
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#64748b' }}>暫無即時班次</div>
+            )}
+            {routeDetailSlots.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {routeDetailSlots.slice(0, 4).map((s, idx) => (
+                  <span
+                    key={idx}
+                    style={{
+                      border: `2px solid ${INK}`,
+                      background: idx === 0 ? '#dbeafe' : '#f8fafc',
+                      color: INK,
+                      fontSize: 12,
+                      fontWeight: 800,
+                      padding: '4px 8px',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {s.hm}（{s.isImmediate ? '即將' : `${s.minutesAway}分`}）
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 13, fontWeight: 900, color: INK }}>沿途站點（{formatDestDirection(selectedBusRoute.destTc)}）</div>
+            {routeDetailStopsStatus === 'loading' && (
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#64748b' }}>載入沿途站序…</div>
+            )}
+            {routeDetailStopsStatus === 'unavailable' && (
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#64748b' }}>
+                暫無完整站序資料（目前僅顯示此站實時 ETA）
+              </div>
+            )}
+            {routeDetailStopsStatus === 'loaded' && routeDetailStops.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 280, overflowY: 'auto' }}>
+                {routeDetailStops.map((st, idx) => {
+                  const isSelected =
+                    st.stopId === selectedBusRoute.stopId ||
+                    (typeof selectedBusRoute.stopSeq === 'number' && st.seq === selectedBusRoute.stopSeq);
+                  return (
+                    <div
+                      key={`${st.stopId}-${st.seq}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '6px 6px',
+                        borderBottom: idx === routeDetailStops.length - 1 ? 'none' : '1px dashed #e2e8f0',
+                        background: isSelected ? '#ffedd5' : 'transparent',
+                        fontSize: 12,
+                        fontWeight: isSelected ? 900 : 700,
+                        color: INK,
+                      }}
+                    >
+                      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {st.seq}. {st.nameTc}
+                      </span>
+                      {isSelected && (
+                        <span
+                          style={{
+                            background: ORANGE,
+                            color: '#fff',
+                            fontSize: 10,
+                            fontWeight: 900,
+                            padding: '1px 5px',
+                            whiteSpace: 'nowrap',
+                            flexShrink: 0,
+                          }}
+                        >
+                          目前上車站
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : mode === 'bus' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <input
             type="text"
@@ -1607,16 +1877,107 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
             placeholder="篩選路線號／站名／站號（可選，例如：102、68X）"
             style={{ border: `2px solid ${INK}`, background: '#fff', padding: '6px 10px', fontSize: 12, fontWeight: 700 }}
           />
-          <div style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>
-            目前顯示：{busCenter.name} 附近 400m 巴士實時 ETA（共 {filteredBusRows.length} 項）
-          </div>
+          {uniqueBusStops.length > 1 && (
+            <div
+              role="group"
+              aria-label="站頭快速切換"
+              style={{
+                display: 'flex',
+                flexWrap: 'nowrap',
+                gap: 6,
+                overflowX: 'auto',
+                paddingBottom: 2,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedBusStopId(null)}
+                style={{
+                  border: `2px solid ${selectedBusStopId === null ? ORANGE : INK}`,
+                  background: selectedBusStopId === null ? '#ffedd5' : '#fff',
+                  color: INK,
+                  fontSize: 11,
+                  fontWeight: 800,
+                  padding: '4px 8px',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                全部站
+              </button>
+              {uniqueBusStops.map((st) => {
+                const active = selectedBusStopId === st.stopId;
+                return (
+                  <button
+                    key={st.stopId}
+                    type="button"
+                    onClick={() => setSelectedBusStopId(st.stopId)}
+                    style={{
+                      border: `2px solid ${active ? ORANGE : INK}`,
+                      background: active ? '#ffedd5' : '#fff',
+                      color: INK,
+                      fontSize: 11,
+                      fontWeight: 800,
+                      padding: '4px 8px',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {st.chipLabel}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {selectedBusStopMeta ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                border: `2px solid ${ORANGE}`,
+                background: '#ffedd5',
+                padding: '5px 8px',
+                fontSize: 11,
+                fontWeight: 800,
+              }}
+            >
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                已篩選站頭：{selectedBusStopMeta.chipLabel}（{filteredBusRows.length} 線）
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedBusStopId(null)}
+                style={{
+                  border: `1.5px solid ${INK}`,
+                  background: '#fff',
+                  color: INK,
+                  fontSize: 11,
+                  fontWeight: 900,
+                  padding: '2px 6px',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                睇全部附近站
+              </button>
+            </div>
+          ) : (
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>
+              目前顯示：{busCenter.name} 附近 400m 巴士實時 ETA（共 {filteredBusRows.length} 項）
+            </div>
+          )}
           <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
             {status === 'loading' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>載入即時 ETA…</div>}
             {status === 'unavailable' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>暫無附近巴士實時班次</div>}
             {status === 'live' && filteredBusRows.length === 0 && (
               <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>未有符合「{busFilter}」嘅路線／站點</div>
             )}
-            {status === 'live' && filteredBusRows.slice(0, 12).map((row) => (
+            {status === 'live' && filteredBusRows.slice(0, selectedBusStopId ? 50 : 20).map((row) => (
               <div
                 key={row.key}
                 style={{
@@ -1629,25 +1990,80 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                   fontSize: 13,
                 }}
               >
-                <div style={{ minWidth: 0 }}>
-                  <div>
-                    <strong style={{ color: '#1d4ed8' }}>{row.route}</strong>{' '}
-                    <span style={{ fontWeight: 800, fontSize: 12, color: '#334155' }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBusRoute(row)}
+                    title="點擊查看沿途站點及實時 ETA"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      maxWidth: '100%',
+                    }}
+                  >
+                    <strong style={{ color: '#1d4ed8', textDecoration: 'underline' }}>{row.route}</strong>
+                    <span
+                      style={{
+                        fontWeight: 800,
+                        fontSize: 12,
+                        color: '#334155',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
                       {row.destTc && row.destTc !== '未知方向'
                         ? formatDestDirection(row.destTc)
                         : '方向未知'}
                     </span>
-                  </div>
+                    <span aria-hidden="true" style={{ fontSize: 11, color: '#94a3b8', flexShrink: 0 }}>›</span>
+                  </button>
                   <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                    {row.stopNameTc}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBusStopId(row.stopId)}
+                      title="點擊篩選此站頭所有路線"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        padding: 0,
+                        color: '#475569',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        textDecoration: 'underline',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {row.stopNameTc}
+                    </button>
                     {row.stopSeq ? ` · 第${row.stopSeq}站` : ''}
                   </div>
                 </div>
-                <span style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBusRoute(row)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    padding: 0,
+                    fontWeight: 800,
+                    fontSize: 12,
+                    color: INK,
+                    whiteSpace: 'nowrap',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
                   {row.slots.length > 0
                     ? row.slots.slice(0, 2).map((s) => `${s.minutesAway}分`).join(' / ')
                     : row.statusText || '暫無班次'}
-                </span>
+                </button>
               </div>
             ))}
           </div>
