@@ -43,6 +43,7 @@ import {
   type TransitModeKey,
 } from './components/TransitBoardExtras';
 import { resolveLiveBusRouteMeta } from './utils/hkRouteMatcher';
+import { fetchWalkEta } from './utils/walkEta';
 
 type Screen = 'setup' | 'custom' | 'live';
 type SameStopState = 'idle' | 'loading' | 'live' | 'unavailable';
@@ -234,6 +235,50 @@ export const App: React.FC = () => {
     setEnRouteStopIdx(0);
     enRouteStopsRef.current = [];
   }, [currentIdx]);
+
+  // 步行路段優先嘗試 `/api/walk-eta` Proxy（若部署時有設定）；
+  // 開源版開箱即用（無 Key／無 Proxy）會自動 fallback 為 Haversine × 1.3 ÷ 4.8km/h（標記「估算」）。
+  const walkCoordSig = useMemo(
+    () =>
+      segments
+        .filter((s) => s.kind === 'walk')
+        .map(
+          (s) =>
+            `${s.id}:${s.from.lat ?? ''},${s.from.lng ?? ''}->${s.to.lat ?? ''},${s.to.lng ?? ''}`
+        )
+        .join('|'),
+    [segments]
+  );
+
+  useEffect(() => {
+    const walkSegs = segments.filter(
+      (s) =>
+        s.kind === 'walk' &&
+        typeof s.from.lat === 'number' &&
+        typeof s.from.lng === 'number' &&
+        typeof s.to.lat === 'number' &&
+        typeof s.to.lng === 'number'
+    );
+    if (walkSegs.length === 0) return;
+    let cancelled = false;
+    walkSegs.forEach((seg) => {
+      void fetchWalkEta(seg.from, seg.to).then((res) => {
+        if (cancelled) return;
+        setSegments((prev) =>
+          prev.map((s) =>
+            s.id === seg.id &&
+            (s.minutes !== res.minutes || s.isEstimatedDuration !== res.estimated)
+              ? { ...s, minutes: res.minutes, isEstimatedDuration: res.estimated }
+              : s
+          )
+        );
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [walkCoordSig]);
 
   useEffect(() => {
     const onPopState = (e: PopStateEvent) => {
@@ -977,7 +1022,17 @@ export const App: React.FC = () => {
                     </div>
                     <div className="muted" style={{ marginTop: 4 }}>
                       {seg.from.title} → {seg.to.title} ·{' '}
-                      {isTripSegmentUnassigned(seg) ? '—' : `${seg.minutes} 分鐘`} ·{' '}
+                      {isTripSegmentUnassigned(seg) ? (
+                        '—'
+                      ) : (
+                        <>
+                          <span>約 {seg.minutes} 分鐘</span>
+                          {seg.kind === 'walk' && seg.isEstimatedDuration !== false && (
+                            <span style={{ fontSize: 10, color: '#94a3b8', marginLeft: 3 }}>估算</span>
+                          )}
+                        </>
+                      )}{' '}
+                      ·{' '}
                       {isTripSegmentUnassigned(seg)
                         ? '—'
                         : fare.known

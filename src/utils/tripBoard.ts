@@ -30,6 +30,8 @@ export interface TripSegment {
   routeId?: string;
   /** 鎖定基準車程（分鐘）：行程開始／切換路線時寫入，嚴禁被定位更新覆蓋 */
   originalDurationMin?: number;
+  /** 時間是否屬估算值（true = Haversine/預設估算，false = Google Routes 實測） */
+  isEstimatedDuration?: boolean;
   /** 統一上落站結構（切換模式／路線時必須徹底清空，嚴禁跨模式殘留） */
   boardStop?: TripStopRef;
   alightStop?: TripStopRef;
@@ -305,6 +307,7 @@ export function resetSegmentForModeSwitch(
     ...seg,
     routeId: undefined,
     originalDurationMin: undefined,
+    isEstimatedDuration: undefined,
     boardStop: undefined,
     alightStop: undefined,
     viaStop: undefined,

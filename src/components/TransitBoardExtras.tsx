@@ -23,6 +23,7 @@ import {
   type TripSegment,
   type TripStopRef,
 } from '../utils/tripBoard';
+import { estimateWalkMinutesHaversine } from '../utils/walkEta';
 
 export type TransitModeKey = 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
 
@@ -88,17 +89,7 @@ export function resolveTransitSearchAnchor(
 }
 
 export function estimateWalkMinutesFromPlaces(from: TripPlace, to: TripPlace): number {
-  if (
-    typeof from.lat !== 'number' ||
-    typeof from.lng !== 'number' ||
-    typeof to.lat !== 'number' ||
-    typeof to.lng !== 'number'
-  ) {
-    return 5;
-  }
-  const distMeters = haversineMeters(from.lat, from.lng, to.lat, to.lng);
-  // 步行約 75 米／分鐘，最少 1 分鐘、最多 30 分鐘
-  return Math.max(1, Math.min(30, Math.round(distMeters / 75)));
+  return estimateWalkMinutesHaversine(from, to).minutes;
 }
 
 export interface EnRouteStopItem {
@@ -211,9 +202,8 @@ export async function estimateRemainingMinutesFromGps(params: {
   if (typeof toLat !== 'number' || typeof toLng !== 'number') return null;
 
   if (segment.kind === 'walk') {
-    const remainingMeters = haversineDistanceMeters(lat, lng, toLat, toLng);
     return {
-      remainingMinutes: Math.max(1, Math.min(45, Math.round(remainingMeters / 75))),
+      remainingMinutes: estimateWalkMinutesHaversine({ lat, lng }, { lat: toLat, lng: toLng }).minutes,
     };
   }
 
@@ -255,6 +245,7 @@ export function syncAdjacentWalkSegments(
       from: anchorFrom,
       to: newBoardPlace,
       minutes: estimateWalkMinutesFromPlaces(anchorFrom, newBoardPlace),
+      isEstimatedDuration: true,
       label: `步行至${newBoardPlace.title}`,
     };
   }
@@ -264,6 +255,7 @@ export function syncAdjacentWalkSegments(
       ...nextWalk,
       from: newAlightPlace,
       minutes: estimateWalkMinutesFromPlaces(newAlightPlace, nextWalk.to),
+      isEstimatedDuration: true,
       label: `步行至${nextWalk.to.title}`,
     };
   }
