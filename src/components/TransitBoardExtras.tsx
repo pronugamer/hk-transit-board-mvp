@@ -14,7 +14,14 @@ import {
   searchLocalHkLocationCandidates,
   type HkLocationCandidate,
 } from '../utils/hkLocations';
-import type { TripPlace, TripSegment, TripStopRef } from '../utils/tripBoard';
+import {
+  computeRemainingMinutesByDistanceRatio,
+  computeRemainingMinutesByStopIndex,
+  haversineDistanceMeters,
+  type TripPlace,
+  type TripSegment,
+  type TripStopRef,
+} from '../utils/tripBoard';
 
 export type TransitModeKey = 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
 
@@ -93,20 +100,55 @@ export function estimateWalkMinutesFromPlaces(from: TripPlace, to: TripPlace): n
   return Math.max(1, Math.min(30, Math.round(distMeters / 75)));
 }
 
+export interface EnRouteStopItem {
+  id: string;
+  name: string;
+  seq?: number;
+  lat?: number;
+  lng?: number;
+}
+
+export interface GpsEstimateResult {
+  remainingMinutes: number;
+  nearestStopIndex?: number;
+}
+
 /**
- * 根據用戶主動點擊取得嘅單次 GPS 座標估算目前分段剩餘時間（分鐘）。
- * - 九巴路線優先用 route-stop 中途站座標按剩餘站數比例換算
- * - 其他情況按 Haversine 直線距離比例估算
- * - 冇足夠座標時回傳 null（保持原有 ETA，唔硬編假數字）
+ * 根據用戶主動點擊取得嘅單次 GPS 座標估算目前分段剩餘時間（分鐘）與最近站點索引。
+ * 嚴格使用 segment.originalDurationMin 作為不可變基準值（Idempotent）：
+ * 喺同一座標連續呼叫 10 次，回傳結果永遠完全一致，絕唔會重複扣減。
  */
 export async function estimateRemainingMinutesFromGps(params: {
   lat: number;
   lng: number;
   segment: TripSegment;
   destination: TripPlace;
-}): Promise<number | null> {
-  const { lat, lng, segment, destination } = params;
-  const baseMinutes = Math.max(1, segment.minutes || 1);
+  enRouteStops?: EnRouteStopItem[];
+}): Promise<GpsEstimateResult | null> {
+  const { lat, lng, segment, destination, enRouteStops } = params;
+  const baselineMinutes = Math.max(1, segment.originalDurationMin ?? segment.minutes ?? 1);
+
+  if (segment.kind === 'transit' && enRouteStops && enRouteStops.length >= 2) {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < enRouteStops.length; i += 1) {
+      const s = enRouteStops[i];
+      if (typeof s.lat !== 'number' || typeof s.lng !== 'number') continue;
+      const d = haversineDistanceMeters(lat, lng, s.lat, s.lng);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) {
+      const { remainingMinutes } = computeRemainingMinutesByStopIndex(
+        baselineMinutes,
+        enRouteStops.length,
+        bestIdx
+      );
+      return { remainingMinutes, nearestStopIndex: bestIdx };
+    }
+  }
 
   if (segment.kind === 'transit' && segment.busOperator === 'kmb' && segment.busRoute) {
     try {
@@ -119,7 +161,7 @@ export async function estimateRemainingMinutesFromGps(params: {
         let nearest: { seq: number; dist: number } | null = null;
         for (const s of stops) {
           if (typeof s.lat !== 'number' || typeof s.lng !== 'number') continue;
-          const d = haversineMeters(lat, lng, s.lat, s.lng);
+          const d = haversineDistanceMeters(lat, lng, s.lat, s.lng);
           if (!nearest || d < nearest.dist) {
             nearest = { seq: s.seq, dist: d };
           }
@@ -140,7 +182,7 @@ export async function estimateRemainingMinutesFromGps(params: {
           let bestDest: { seq: number; dist: number } | null = null;
           for (const s of stops) {
             if (typeof s.lat !== 'number' || typeof s.lng !== 'number') continue;
-            const d = haversineMeters(destination.lat, destination.lng, s.lat, s.lng);
+            const d = haversineDistanceMeters(destination.lat, destination.lng, s.lat, s.lng);
             if (!bestDest || d < bestDest.dist) {
               bestDest = { seq: s.seq, dist: d };
             }
@@ -148,12 +190,14 @@ export async function estimateRemainingMinutesFromGps(params: {
           alightSeq = bestDest?.seq;
         }
         if (nearest && alightSeq && alightSeq > boardSeq) {
-          if (nearest.seq >= alightSeq) return 1;
-          if (nearest.seq >= boardSeq) {
-            const remainingStops = alightSeq - nearest.seq;
-            const totalStops = alightSeq - boardSeq;
-            return Math.max(1, Math.round(baseMinutes * (remainingStops / totalStops)));
-          }
+          const totalStopsCount = alightSeq - boardSeq + 1;
+          const clampedIdx = Math.max(0, Math.min(totalStopsCount - 1, nearest.seq - boardSeq));
+          const { remainingMinutes } = computeRemainingMinutesByStopIndex(
+            baselineMinutes,
+            totalStopsCount,
+            clampedIdx
+          );
+          return { remainingMinutes, nearestStopIndex: clampedIdx };
         }
       }
     } catch {
@@ -165,22 +209,28 @@ export async function estimateRemainingMinutesFromGps(params: {
   const toLng = segment.alightStop?.lng ?? segment.to.lng ?? destination.lng;
   if (typeof toLat !== 'number' || typeof toLng !== 'number') return null;
 
-  const remainingMeters = haversineMeters(lat, lng, toLat, toLng);
   if (segment.kind === 'walk') {
-    return Math.max(1, Math.min(45, Math.round(remainingMeters / 75)));
+    const remainingMeters = haversineDistanceMeters(lat, lng, toLat, toLng);
+    return {
+      remainingMinutes: Math.max(1, Math.min(45, Math.round(remainingMeters / 75))),
+    };
   }
 
   const fromLat = segment.boardStop?.lat ?? segment.from.lat;
   const fromLng = segment.boardStop?.lng ?? segment.from.lng;
-  if (typeof fromLat === 'number' && typeof fromLng === 'number') {
-    const totalMeters = haversineMeters(fromLat, fromLng, toLat, toLng);
-    if (totalMeters > 50) {
-      const ratio = Math.min(1, Math.max(0.05, remainingMeters / totalMeters));
-      return Math.max(1, Math.round(baseMinutes * ratio));
-    }
-  }
+  const boardCoord =
+    typeof fromLat === 'number' && typeof fromLng === 'number'
+      ? { lat: fromLat, lng: fromLng }
+      : null;
 
-  return Math.max(1, Math.min(90, Math.round(remainingMeters / 400)));
+  return {
+    remainingMinutes: computeRemainingMinutesByDistanceRatio(
+      baselineMinutes,
+      { lat, lng },
+      boardCoord,
+      { lat: toLat, lng: toLng }
+    ),
+  };
 }
 
 /**
@@ -1985,5 +2035,406 @@ export const StopPickerSheet: React.FC<StopPickerSheetProps> = ({
         )}
       </div>
     </div>
+  );
+};
+
+interface EnRouteStopsTimelineProps {
+  segment: TripSegment;
+  destination: TripPlace;
+  currentStopIdx: number;
+  onStopsLoaded?: (stops: EnRouteStopItem[]) => void;
+  onSelectStopIndex: (idx: number, remainingMinutes: number) => void;
+}
+
+export const EnRouteStopsTimeline: React.FC<EnRouteStopsTimelineProps> = ({
+  segment,
+  destination,
+  currentStopIdx,
+  onStopsLoaded,
+  onSelectStopIndex,
+}) => {
+  const fallbackStops = useMemo<EnRouteStopItem[]>(() => {
+    const fromName = segment.boardStop?.name || segment.from.title || '上車站';
+    const toName = segment.alightStop?.name || segment.to.title || destination.title || '落車站';
+    return [
+      {
+        id: segment.boardStop?.id || segment.busStopId || 'origin-stop',
+        name: fromName,
+        seq: segment.boardStop?.seq,
+        lat: segment.boardStop?.lat ?? segment.from.lat,
+        lng: segment.boardStop?.lng ?? segment.from.lng,
+      },
+      {
+        id: segment.alightStop?.id || 'dest-stop',
+        name: toName,
+        seq: segment.alightStop?.seq,
+        lat: segment.alightStop?.lat ?? segment.to.lat ?? destination.lat,
+        lng: segment.alightStop?.lng ?? segment.to.lng ?? destination.lng,
+      },
+    ];
+  }, [
+    segment.boardStop?.id,
+    segment.boardStop?.name,
+    segment.boardStop?.seq,
+    segment.boardStop?.lat,
+    segment.boardStop?.lng,
+    segment.busStopId,
+    segment.from.title,
+    segment.from.lat,
+    segment.from.lng,
+    segment.alightStop?.id,
+    segment.alightStop?.name,
+    segment.alightStop?.seq,
+    segment.alightStop?.lat,
+    segment.alightStop?.lng,
+    segment.to.title,
+    segment.to.lat,
+    segment.to.lng,
+    destination.title,
+    destination.lat,
+    destination.lng,
+  ]);
+
+  const [stops, setStops] = useState<EnRouteStopItem[]>(fallbackStops);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setStops(fallbackStops);
+    onStopsLoaded?.(fallbackStops);
+  }, [fallbackStops]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadStops = async () => {
+      if (segment.busOperator === 'kmb' && segment.busRoute) {
+        setLoading(true);
+        try {
+          const raw = await fetchKmbRouteStopsWithCoords(
+            segment.busRoute,
+            segment.busBound || 'outbound',
+            '1'
+          );
+          if (cancelled || raw.length === 0) return;
+
+          let boardIdx = -1;
+          if (segment.boardStop?.id || segment.busStopId) {
+            const bid = segment.boardStop?.id || segment.busStopId;
+            boardIdx = raw.findIndex((s) => s.stopId === bid);
+          }
+          if (boardIdx < 0 && typeof segment.boardStop?.seq === 'number') {
+            boardIdx = raw.findIndex((s) => s.seq === segment.boardStop?.seq);
+          }
+          if (boardIdx < 0 && typeof segment.from.lat === 'number' && typeof segment.from.lng === 'number') {
+            let bestDist = Infinity;
+            for (let i = 0; i < raw.length; i += 1) {
+              const s = raw[i];
+              if (typeof s.lat !== 'number' || typeof s.lng !== 'number') continue;
+              const d = haversineDistanceMeters(segment.from.lat, segment.from.lng, s.lat, s.lng);
+              if (d < bestDist) {
+                bestDist = d;
+                boardIdx = i;
+              }
+            }
+          }
+          if (boardIdx < 0) boardIdx = 0;
+
+          let alightIdx = -1;
+          if (segment.alightStop?.id) {
+            alightIdx = raw.findIndex((s, i) => i >= boardIdx && s.stopId === segment.alightStop?.id);
+          }
+          if (alightIdx < 0 && typeof segment.alightStop?.seq === 'number') {
+            alightIdx = raw.findIndex((s, i) => i >= boardIdx && s.seq === segment.alightStop?.seq);
+          }
+          const destLat = segment.alightStop?.lat ?? segment.to.lat ?? destination.lat;
+          const destLng = segment.alightStop?.lng ?? segment.to.lng ?? destination.lng;
+          if (alightIdx < 0 && typeof destLat === 'number' && typeof destLng === 'number') {
+            let bestDist = Infinity;
+            for (let i = boardIdx; i < raw.length; i += 1) {
+              const s = raw[i];
+              if (typeof s.lat !== 'number' || typeof s.lng !== 'number') continue;
+              const d = haversineDistanceMeters(destLat, destLng, s.lat, s.lng);
+              if (d < bestDist) {
+                bestDist = d;
+                alightIdx = i;
+              }
+            }
+          }
+          if (alightIdx <= boardIdx) {
+            alightIdx = Math.min(raw.length - 1, Math.max(boardIdx + 1, raw.length - 1));
+          }
+
+          const sliced = raw.slice(boardIdx, alightIdx + 1).map((s) => ({
+            id: s.stopId,
+            name: s.nameTc,
+            seq: s.seq,
+            lat: s.lat,
+            lng: s.lng,
+          }));
+          if (sliced.length >= 2) {
+            setStops(sliced);
+            onStopsLoaded?.(sliced);
+          }
+        } catch {
+          // Keep fallbackStops
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+        return;
+      }
+
+      if (segment.mtrLine) {
+        const line = HK_MTR_LINES.find((l) => l.code === segment.mtrLine);
+        if (!line) return;
+        const fromText = segment.boardStop?.name || segment.from.title || '';
+        const toText = segment.alightStop?.name || segment.to.title || destination.title || '';
+        let iFrom = segment.mtrStation
+          ? line.stations.findIndex((s) => s.code === segment.mtrStation)
+          : -1;
+        if (iFrom < 0) {
+          iFrom = line.stations.findIndex((s) => fromText.includes(s.nameTc));
+        }
+        const iTo = line.stations.findIndex((s) => toText.includes(s.nameTc));
+        if (iFrom >= 0 && iTo >= 0 && iFrom !== iTo) {
+          const step = iTo > iFrom ? 1 : -1;
+          const seqList: EnRouteStopItem[] = [];
+          for (let i = iFrom; step > 0 ? i <= iTo : i >= iTo; i += step) {
+            const sta = line.stations[i];
+            const coord = MTR_STATION_COORDS[sta.code];
+            seqList.push({
+              id: `${line.code}-${sta.code}`,
+              name: `${sta.nameTc}港鐵站`,
+              seq: seqList.length + 1,
+              lat: coord?.lat,
+              lng: coord?.lng,
+            });
+          }
+          if (seqList.length >= 2) {
+            setStops(seqList);
+            onStopsLoaded?.(seqList);
+          }
+        }
+      }
+    };
+
+    void loadStops();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    segment.id,
+    segment.busOperator,
+    segment.busRoute,
+    segment.busBound,
+    segment.busStopId,
+    segment.boardStop?.id,
+    segment.alightStop?.id,
+    segment.mtrLine,
+    segment.mtrStation,
+  ]);
+
+  const safeIdx = Math.max(0, Math.min(stops.length - 1, currentStopIdx));
+  const remainingStopsCount = Math.max(0, stops.length - 1 - safeIdx);
+  const baselineMinutes = Math.max(1, segment.originalDurationMin ?? segment.minutes ?? 1);
+
+  return (
+    <section
+      aria-label="沿途站點進度清單"
+      style={{
+        border: `2px solid ${INK}`,
+        background: '#fff',
+        color: INK,
+        padding: 12,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+        }}
+      >
+        <h2 style={{ margin: 0, fontSize: 15, fontWeight: 900 }}>沿途站點進度</h2>
+        <span
+          style={{
+            border: `2px solid ${INK}`,
+            background: '#fde68a',
+            color: INK,
+            fontSize: 11,
+            fontWeight: 900,
+            padding: '2px 7px',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
+        >
+          {remainingStopsCount === 0 ? '即將落車' : `仲有 ${remainingStopsCount} 站`}
+        </span>
+      </div>
+
+      <div style={{ fontSize: 11, color: '#64748b', fontWeight: 700 }}>
+        點擊任何站點可手動標記已過／目前位置，即時重算剩餘車程
+        {loading ? ' · 載入中…' : ''}
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column' }}>
+        {stops.map((st, idx) => {
+          const isPassed = idx < safeIdx;
+          const isCurrent = idx === safeIdx;
+          const isDest = idx === stops.length - 1;
+          const isLast = idx === stops.length - 1;
+          const seqLabel = typeof st.seq === 'number' ? `${st.seq}. ` : `${idx + 1}. `;
+
+          return (
+            <button
+              key={`${st.id}-${idx}`}
+              type="button"
+              onClick={() => {
+                const { remainingMinutes } = computeRemainingMinutesByStopIndex(
+                  baselineMinutes,
+                  stops.length,
+                  idx
+                );
+                onSelectStopIndex(idx, remainingMinutes);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'stretch',
+                gap: 10,
+                width: '100%',
+                border: 'none',
+                borderBottom: isLast ? 'none' : '1px dashed #e2e8f0',
+                background: isCurrent ? '#fff7ed' : 'transparent',
+                padding: '7px 6px',
+                textAlign: 'left',
+                cursor: 'pointer',
+              }}
+            >
+              {/* 直向時間軸點線 */}
+              <div
+                style={{
+                  width: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 14,
+                    height: 14,
+                    border: `2px solid ${INK}`,
+                    background: isCurrent
+                      ? ORANGE
+                      : isPassed
+                        ? '#cbd5e1'
+                        : isDest
+                          ? '#15803d'
+                          : '#fff',
+                    color: isPassed ? '#475569' : '#fff',
+                    fontSize: 9,
+                    fontWeight: 900,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginTop: 2,
+                  }}
+                >
+                  {isPassed ? '✓' : isCurrent ? '▶' : ''}
+                </span>
+                {!isLast && (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 2,
+                      flex: 1,
+                      minHeight: 12,
+                      background: isPassed ? '#94a3b8' : INK,
+                      marginTop: 2,
+                    }}
+                  />
+                )}
+              </div>
+
+              <div
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 13,
+                    fontWeight: isCurrent || isDest ? 900 : 700,
+                    color: isPassed ? '#94a3b8' : INK,
+                    textDecoration: isPassed ? 'line-through' : 'none',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {seqLabel}
+                  {st.name}
+                </span>
+
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  {isCurrent && (
+                    <span
+                      style={{
+                        background: ORANGE,
+                        color: '#fff',
+                        fontSize: 10,
+                        fontWeight: 900,
+                        padding: '1px 5px',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      目前／下一站
+                    </span>
+                  )}
+                  {isDest && (
+                    <span
+                      style={{
+                        border: `1.5px solid #15803d`,
+                        background: '#dcfce7',
+                        color: '#166534',
+                        fontSize: 10,
+                        fontWeight: 900,
+                        padding: '1px 5px',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      落車站
+                    </span>
+                  )}
+                  {isPassed && !isCurrent && (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        color: '#94a3b8',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      已過站
+                    </span>
+                  )}
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
   );
 };

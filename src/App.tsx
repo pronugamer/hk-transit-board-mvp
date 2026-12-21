@@ -29,6 +29,7 @@ import {
   type TripStopRef,
 } from './utils/tripBoard';
 import {
+  EnRouteStopsTimeline,
   SegmentModePickerSheet,
   StationArrivalBoard,
   StopPickerSheet,
@@ -38,6 +39,7 @@ import {
   resolveSegmentTransitMode,
   resolveTransitSearchAnchor,
   syncAdjacentWalkSegments,
+  type EnRouteStopItem,
   type TransitModeKey,
 } from './components/TransitBoardExtras';
 import { resolveLiveBusRouteMeta } from './utils/hkRouteMatcher';
@@ -223,8 +225,15 @@ export const App: React.FC = () => {
   const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
   const [gpsUpdating, setGpsUpdating] = useState(false);
   const [gpsStatus, setGpsStatus] = useState<{ text: string; isError: boolean } | null>(null);
+  const [enRouteStopIdx, setEnRouteStopIdx] = useState(0);
+  const enRouteStopsRef = React.useRef<EnRouteStopItem[]>([]);
   const [savedRoutes, setSavedRoutes] = useState<SavedTripRoute[]>(() => readSavedTripRoutes());
   const [lastRoute, setLastRoute] = useState<SavedTripRoute | null>(() => readLastTripRoute());
+
+  useEffect(() => {
+    setEnRouteStopIdx(0);
+    enRouteStopsRef.current = [];
+  }, [currentIdx]);
 
   useEffect(() => {
     const onPopState = (e: PopStateEvent) => {
@@ -315,12 +324,25 @@ export const App: React.FC = () => {
           lng: pos.coords.longitude,
           segment: targetSeg,
           destination,
+          enRouteStops: enRouteStopsRef.current,
         })
-          .then((estMins) => {
-            if (typeof estMins === 'number' && Number.isFinite(estMins)) {
+          .then((result) => {
+            if (result && Number.isFinite(result.remainingMinutes)) {
               setSegments((prev) =>
-                prev.map((s) => (s.id === targetSeg.id ? { ...s, minutes: estMins } : s))
+                prev.map((s) =>
+                  s.id === targetSeg.id
+                    ? {
+                        ...s,
+                        originalDurationMin:
+                          s.originalDurationMin ?? Math.max(1, s.minutes || 1),
+                        minutes: result.remainingMinutes,
+                      }
+                    : s
+                )
               );
+              if (typeof result.nearestStopIndex === 'number') {
+                setEnRouteStopIdx(result.nearestStopIndex);
+              }
             }
             const now = new Date();
             const hm = `${String(now.getHours()).padStart(2, '0')}:${String(
@@ -984,6 +1006,33 @@ export const App: React.FC = () => {
             })}
           </section>
 
+          {/* 「公共交通（進行中）」顯示沿途站點進度清單，支援手動揀選已過站並以 originalDurationMin 重算 */}
+          {screen === 'live' && currentSeg?.kind === 'transit' && (
+            <EnRouteStopsTimeline
+              segment={currentSeg}
+              destination={destination}
+              currentStopIdx={enRouteStopIdx}
+              onStopsLoaded={(loaded) => {
+                enRouteStopsRef.current = loaded;
+              }}
+              onSelectStopIndex={(idx, remMins) => {
+                setEnRouteStopIdx(idx);
+                setSegments((prev) =>
+                  prev.map((s) =>
+                    s.id === currentSeg.id
+                      ? {
+                          ...s,
+                          originalDurationMin:
+                            s.originalDurationMin ?? Math.max(1, s.minutes || 1),
+                          minutes: remMins,
+                        }
+                      : s
+                  )
+                );
+              }}
+            />
+          )}
+
           {/* 僅在「步行至車站（進行中）」顯示同站看板；進入「公共交通（進行中）」即鎖定路線並隱藏轉車介面 */}
           {screen === 'live' && currentSeg?.kind === 'walk' && boardTargetSeg && (
             <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -1178,7 +1227,10 @@ export const App: React.FC = () => {
                 style={{ width: '100%', padding: '12px 14px', fontSize: 16 }}
                 onClick={() => {
                   if (!canStartTrip) return;
-                  const cleaned = sanitizeTripSegments(segments);
+                  const cleaned = sanitizeTripSegments(segments).map((s) => ({
+                    ...s,
+                    originalDurationMin: s.originalDurationMin ?? Math.max(1, s.minutes || 1),
+                  }));
                   setSegments(cleaned);
                   const route: SavedTripRoute = {
                     id: `route-${Date.now().toString(36)}`,
@@ -1191,6 +1243,8 @@ export const App: React.FC = () => {
                   saveLastTripRoute(route);
                   setLastRoute(route);
                   setSavedRoutes(recordRecentTripRoute(route, 4));
+                  setEnRouteStopIdx(0);
+                  enRouteStopsRef.current = [];
                   setGpsStatus(null);
                   if (typeof window !== 'undefined' && window.history?.pushState) {
                     window.history.pushState({ transitScreen: 'live' }, '');

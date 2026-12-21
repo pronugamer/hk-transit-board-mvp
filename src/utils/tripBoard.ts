@@ -28,6 +28,8 @@ export interface TripSegment {
   transitMode?: 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
   /** 統一路線識別碼（如 kmb-101 / mtr-TWL / lrt-610） */
   routeId?: string;
+  /** 鎖定基準車程（分鐘）：行程開始／切換路線時寫入，嚴禁被定位更新覆蓋 */
+  originalDurationMin?: number;
   /** 統一上落站結構（切換模式／路線時必須徹底清空，嚴禁跨模式殘留） */
   boardStop?: TripStopRef;
   alightStop?: TripStopRef;
@@ -291,7 +293,7 @@ export function saveLastTripRoute(route: SavedTripRoute): void {
 
 /**
  * 切換交通模式時徹底重置上一模式／路線嘅所有站點與路線欄位，
- * 避免跨模式殘留上一模式嘅落車站與路線。
+ * 避免跨模式殘留（例如由巴士切去輕鐵時殘留舊落車站）。
  */
 export function resetSegmentForModeSwitch(
   seg: TripSegment,
@@ -302,6 +304,7 @@ export function resetSegmentForModeSwitch(
   const baseCleared: TripSegment = {
     ...seg,
     routeId: undefined,
+    originalDurationMin: undefined,
     boardStop: undefined,
     alightStop: undefined,
     viaStop: undefined,
@@ -390,6 +393,80 @@ export function sanitizeTripSegments(segments: TripSegment[]): TripSegment[] {
   const hasRealTransit = segments.some((s) => s.kind === 'transit' && !isTripSegmentUnassigned(s));
   if (!hasRealTransit) return segments;
   return segments.filter((s) => !isTripSegmentUnassigned(s));
+}
+
+/**
+ * 冪等（idempotent）剩餘車程計算：永遠只讀 originalDurationMin（基準車程），
+ * 絕不對已改寫嘅 current minutes 做二次扣減。
+ */
+export function computeRemainingMinutesByStopIndex(
+  originalDurationMin: number,
+  totalStopsCount: number,
+  currentStopIdx: number
+): { remainingStops: number; remainingMinutes: number } {
+  const safeOrig = Math.max(1, Math.round(originalDurationMin) || 1);
+  const maxIdx = Math.max(0, totalStopsCount - 1);
+  if (maxIdx === 0) {
+    return { remainingStops: 0, remainingMinutes: safeOrig };
+  }
+  const clampedIdx = Math.max(0, Math.min(maxIdx, currentStopIdx));
+  const remainingStops = maxIdx - clampedIdx;
+  if (remainingStops <= 0) {
+    return { remainingStops: 0, remainingMinutes: 1 };
+  }
+  const ratio = remainingStops / maxIdx;
+  return {
+    remainingStops,
+    remainingMinutes: Math.max(1, Math.round(safeOrig * ratio)),
+  };
+}
+
+export function haversineDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6371000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * 以原始起終點距離比例冪等計算剩餘車程（同樣位置連續呼叫 10 次結果完全一致）。
+ */
+export function computeRemainingMinutesByDistanceRatio(
+  originalDurationMin: number,
+  currentCoord: { lat: number; lng: number },
+  boardCoord: { lat: number; lng: number } | null,
+  alightCoord: { lat: number; lng: number }
+): number {
+  const safeOrig = Math.max(1, Math.round(originalDurationMin) || 1);
+  const remainingMeters = haversineDistanceMeters(
+    currentCoord.lat,
+    currentCoord.lng,
+    alightCoord.lat,
+    alightCoord.lng
+  );
+  if (boardCoord) {
+    const totalMeters = haversineDistanceMeters(
+      boardCoord.lat,
+      boardCoord.lng,
+      alightCoord.lat,
+      alightCoord.lng
+    );
+    if (totalMeters > 50) {
+      const ratio = Math.min(1, Math.max(0.05, remainingMeters / totalMeters));
+      return Math.max(1, Math.round(safeOrig * ratio));
+    }
+  }
+  return Math.max(1, Math.min(90, Math.round(remainingMeters / 400)));
 }
 
 /**
