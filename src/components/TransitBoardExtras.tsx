@@ -94,6 +94,96 @@ export function estimateWalkMinutesFromPlaces(from: TripPlace, to: TripPlace): n
 }
 
 /**
+ * 根據用戶主動點擊取得嘅單次 GPS 座標估算目前分段剩餘時間（分鐘）。
+ * - 九巴路線優先用 route-stop 中途站座標按剩餘站數比例換算
+ * - 其他情況按 Haversine 直線距離比例估算
+ * - 冇足夠座標時回傳 null（保持原有 ETA，唔硬編假數字）
+ */
+export async function estimateRemainingMinutesFromGps(params: {
+  lat: number;
+  lng: number;
+  segment: TripSegment;
+  destination: TripPlace;
+}): Promise<number | null> {
+  const { lat, lng, segment, destination } = params;
+  const baseMinutes = Math.max(1, segment.minutes || 1);
+
+  if (segment.kind === 'transit' && segment.busOperator === 'kmb' && segment.busRoute) {
+    try {
+      const stops = await fetchKmbRouteStopsWithCoords(
+        segment.busRoute,
+        segment.busBound || 'outbound',
+        '1'
+      );
+      if (stops.length > 0) {
+        let nearest: { seq: number; dist: number } | null = null;
+        for (const s of stops) {
+          if (typeof s.lat !== 'number' || typeof s.lng !== 'number') continue;
+          const d = haversineMeters(lat, lng, s.lat, s.lng);
+          if (!nearest || d < nearest.dist) {
+            nearest = { seq: s.seq, dist: d };
+          }
+        }
+        const boardSeq =
+          segment.boardStop?.seq ??
+          (segment.busStopId
+            ? stops.find((s) => s.stopId === segment.busStopId)?.seq
+            : undefined) ??
+          stops[0]?.seq ??
+          1;
+        let alightSeq =
+          segment.alightStop?.seq ??
+          (segment.alightStop?.id
+            ? stops.find((s) => s.stopId === segment.alightStop?.id)?.seq
+            : undefined);
+        if (!alightSeq && typeof destination.lat === 'number' && typeof destination.lng === 'number') {
+          let bestDest: { seq: number; dist: number } | null = null;
+          for (const s of stops) {
+            if (typeof s.lat !== 'number' || typeof s.lng !== 'number') continue;
+            const d = haversineMeters(destination.lat, destination.lng, s.lat, s.lng);
+            if (!bestDest || d < bestDest.dist) {
+              bestDest = { seq: s.seq, dist: d };
+            }
+          }
+          alightSeq = bestDest?.seq;
+        }
+        if (nearest && alightSeq && alightSeq > boardSeq) {
+          if (nearest.seq >= alightSeq) return 1;
+          if (nearest.seq >= boardSeq) {
+            const remainingStops = alightSeq - nearest.seq;
+            const totalStops = alightSeq - boardSeq;
+            return Math.max(1, Math.round(baseMinutes * (remainingStops / totalStops)));
+          }
+        }
+      }
+    } catch {
+      // Fallback to Haversine ratio below
+    }
+  }
+
+  const toLat = segment.alightStop?.lat ?? segment.to.lat ?? destination.lat;
+  const toLng = segment.alightStop?.lng ?? segment.to.lng ?? destination.lng;
+  if (typeof toLat !== 'number' || typeof toLng !== 'number') return null;
+
+  const remainingMeters = haversineMeters(lat, lng, toLat, toLng);
+  if (segment.kind === 'walk') {
+    return Math.max(1, Math.min(45, Math.round(remainingMeters / 75)));
+  }
+
+  const fromLat = segment.boardStop?.lat ?? segment.from.lat;
+  const fromLng = segment.boardStop?.lng ?? segment.from.lng;
+  if (typeof fromLat === 'number' && typeof fromLng === 'number') {
+    const totalMeters = haversineMeters(fromLat, fromLng, toLat, toLng);
+    if (totalMeters > 50) {
+      const ratio = Math.min(1, Math.max(0.05, remainingMeters / totalMeters));
+      return Math.max(1, Math.round(baseMinutes * ratio));
+    }
+  }
+
+  return Math.max(1, Math.min(90, Math.round(remainingMeters / 400)));
+}
+
+/**
  * 切換交通工具／上車站後，同步更新前後相鄰嘅步行分段起終點與預計時間。
  */
 export function syncAdjacentWalkSegments(

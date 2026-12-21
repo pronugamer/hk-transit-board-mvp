@@ -33,6 +33,7 @@ import {
   StationArrivalBoard,
   StopPickerSheet,
   TRANSIT_MODE_META,
+  estimateRemainingMinutesFromGps,
   formatLiveCountdownLabel,
   resolveSegmentTransitMode,
   resolveTransitSearchAnchor,
@@ -220,8 +221,30 @@ export const App: React.FC = () => {
   const [lastEtaUpdatedAt, setLastEtaUpdatedAt] = useState<number | null>(null);
   const [etaFetchFailed, setEtaFetchFailed] = useState(false);
   const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
+  const [gpsUpdating, setGpsUpdating] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState<{ text: string; isError: boolean } | null>(null);
   const [savedRoutes, setSavedRoutes] = useState<SavedTripRoute[]>(() => readSavedTripRoutes());
   const [lastRoute, setLastRoute] = useState<SavedTripRoute | null>(() => readLastTripRoute());
+
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      const st = e.state as { transitScreen?: Screen } | null;
+      if (!st || st.transitScreen !== 'live') {
+        setScreen('setup');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleLiveBack = () => {
+    const st = window.history?.state as { transitScreen?: Screen } | null;
+    if (st?.transitScreen === 'live' || window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+    setScreen('setup');
+  };
 
   // 背景暫停定時刷新 ETA；返回前台立即補 fetch 一次
   useEffect(() => {
@@ -264,6 +287,63 @@ export const App: React.FC = () => {
     const transits = segments.filter((s) => s.kind === 'transit');
     return transits.length > 0 && transits.every(isTripSegmentUnassigned);
   }, [segments]);
+  const remainingMinutes = useMemo(
+    () =>
+      segments
+        .slice(currentIdx)
+        .reduce((sum, s) => sum + Math.max(0, s.minutes), 0),
+    [segments, currentIdx]
+  );
+  const etaHm = useMemo(() => {
+    const d = new Date(liveNowMs + remainingMinutes * 60_000);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }, [liveNowMs, remainingMinutes]);
+
+  const handleManualGpsUpdate = () => {
+    if (!currentSeg) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus({ text: '無法取得定位，請檢查權限或稍後再試', isError: true });
+      return;
+    }
+    setGpsUpdating(true);
+    setGpsStatus(null);
+    const targetSeg = currentSeg;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void estimateRemainingMinutesFromGps({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          segment: targetSeg,
+          destination,
+        })
+          .then((estMins) => {
+            if (typeof estMins === 'number' && Number.isFinite(estMins)) {
+              setSegments((prev) =>
+                prev.map((s) => (s.id === targetSeg.id ? { ...s, minutes: estMins } : s))
+              );
+            }
+            const now = new Date();
+            const hm = `${String(now.getHours()).padStart(2, '0')}:${String(
+              now.getMinutes()
+            ).padStart(2, '0')}`;
+            setLiveNowMs(now.getTime());
+            setGpsStatus({ text: `${hm} 已更新`, isError: false });
+          })
+          .catch(() => {
+            setGpsStatus({ text: '無法取得定位，請檢查權限或稍後再試', isError: true });
+          })
+          .finally(() => {
+            setGpsUpdating(false);
+          });
+      },
+      () => {
+        setGpsUpdating(false);
+        setGpsStatus({ text: '無法取得定位，請檢查權限或稍後再試', isError: true });
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 15000 }
+    );
+  };
+
   const canStartTrip =
     Boolean((origin.actualLocation || origin.title || '').trim()) &&
     Boolean((destination.actualLocation || destination.title || '').trim()) &&
@@ -645,15 +725,8 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="btn"
-              onClick={() => {
-                setScreen('setup');
-                setSameStopRows([]);
-                setSameStopState('idle');
-                setSelectedEtaText('');
-                setModePickerSegmentId(null);
-                setSegments(defaultSegmentsForMode('transit', origin, destination));
-                setCurrentIdx(0);
-              }}
+              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={handleLiveBack}
             >
               ← 返回
             </button>
@@ -732,6 +805,63 @@ export const App: React.FC = () => {
                 </section>
               )}
             </>
+          )}
+
+          {screen === 'live' && (
+            <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span className="muted" style={{ fontWeight: 800, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  預計到達
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  {gpsStatus && (
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 800,
+                        color: gpsStatus.isError ? '#b91c1c' : '#15803d',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {gpsStatus.text}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={gpsUpdating}
+                    onClick={handleManualGpsUpdate}
+                    style={{
+                      padding: '4px 8px',
+                      fontSize: 11,
+                      background: '#fde68a',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {gpsUpdating ? '定位中...' : '📍 更新定位'}
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <strong style={{ fontSize: 22, fontWeight: 900 }}>
+                  {etaHm} 到{destination.title}
+                </strong>
+                <span
+                  className="badge"
+                  style={{
+                    background: '#f97316',
+                    color: '#fff',
+                    fontSize: 12,
+                    padding: '4px 8px',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  仲有約 {remainingMinutes} 分鐘
+                </span>
+              </div>
+            </section>
           )}
 
           <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -844,7 +974,9 @@ export const App: React.FC = () => {
                         setCurrentIdx(idx + 1);
                       }}
                     >
-                      下一段
+                      {currentSeg?.kind === 'walk' && segments[idx + 1]?.kind === 'transit'
+                        ? '我已上車'
+                        : `完成呢段 → ${TRIP_SEGMENT_KIND_META[segments[idx + 1].kind].label}`}
                     </button>
                   )}
                 </div>
@@ -852,7 +984,8 @@ export const App: React.FC = () => {
             })}
           </section>
 
-          {screen === 'live' && boardTargetSeg && (
+          {/* 僅在「步行至車站（進行中）」顯示同站看板；進入「公共交通（進行中）」即鎖定路線並隱藏轉車介面 */}
+          {screen === 'live' && currentSeg?.kind === 'walk' && boardTargetSeg && (
             <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900 }}>
                 同站多路線候選
@@ -1058,6 +1191,10 @@ export const App: React.FC = () => {
                   saveLastTripRoute(route);
                   setLastRoute(route);
                   setSavedRoutes(recordRecentTripRoute(route, 4));
+                  setGpsStatus(null);
+                  if (typeof window !== 'undefined' && window.history?.pushState) {
+                    window.history.pushState({ transitScreen: 'live' }, '');
+                  }
                   setScreen('live');
                 }}
               >
