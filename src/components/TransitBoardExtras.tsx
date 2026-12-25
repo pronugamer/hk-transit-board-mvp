@@ -298,6 +298,41 @@ function formatDestDirection(raw?: string): string {
   return cleaned ? `往${cleaned}` : '—';
 }
 
+export function normalizePlatformLabel(raw?: string | number): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const text = String(raw).trim();
+  if (!text) return undefined;
+  const m = text.match(/(\d+)/);
+  if (m) {
+    const num = Number(m[1]);
+    if (Number.isFinite(num) && num > 0) return `${num}號月台`;
+  }
+  return text.includes('月台') ? text : `${text}號月台`;
+}
+
+export function extractSortedPlatformOptions(items: Array<string | number | undefined>): string[] {
+  const set = new Set<string>();
+  for (const raw of items) {
+    const label = normalizePlatformLabel(raw);
+    if (label) set.add(label);
+  }
+  return Array.from(set).sort((a, b) => {
+    const na = Number(a.match(/(\d+)/)?.[1] ?? 999);
+    const nb = Number(b.match(/(\d+)/)?.[1] ?? 999);
+    if (na !== nb) return na - nb;
+    return a.localeCompare(b, 'zh-Hant');
+  });
+}
+
+export function filterByPlatformLabel<T>(
+  items: T[],
+  selectedPlatform: string,
+  getPlatform: (item: T) => string | number | undefined
+): T[] {
+  if (!selectedPlatform || selectedPlatform === 'ALL') return items;
+  return items.filter((item) => normalizePlatformLabel(getPlatform(item)) === selectedPlatform);
+}
+
 export function formatHonestMinutesAway(
   slot: { minutesAway?: number; isImmediate?: boolean } | undefined
 ): string {
@@ -1159,8 +1194,10 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
   const [mtrLineCode, setMtrLineCode] = useState(HK_MTR_LINES[0]?.code || 'TWL');
   const [mtrStaCode, setMtrStaCode] = useState(HK_MTR_LINES[0]?.stations[0]?.code || 'CEN');
   const [mtrSlots, setMtrSlots] = useState<Array<{ hm: string; minutesAway: number; destLabel?: string; platform?: string }>>([]);
-  const [lrtStaId, setLrtStaId] = useState(HK_LRT_STATIONS[0]?.id || '');
+  const [mtrPlatform, setMtrPlatform] = useState<string>('ALL');
+  const [lrtStaId, setLrtStaId] = useState(String(HK_LRT_STATIONS[0]?.id || ''));
   const [lrtResult, setLrtResult] = useState<LrtStationScheduleResult | null>(null);
+  const [lrtPlatform, setLrtPlatform] = useState<string>('ALL');
   const [busQuery, setBusQuery] = useState('旺角');
   const [busFilter, setBusFilter] = useState('');
   const [busCenter, setBusCenter] = useState<{ name: string; lat: number; lng: number }>({
@@ -1235,6 +1272,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
           if (best) {
             setMtrLineCode(best.lineCode);
             setMtrStaCode(best.staCode);
+            setMtrPlatform('ALL');
             setTick((v) => v + 1);
             setLocateMsg({
               text: `已定位最近站點：${best.name}（約 ${Math.round(best.dist)}m）`,
@@ -1251,11 +1289,12 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
           for (const st of HK_LRT_STATIONS) {
             const dist = haversineMeters(lat, lng, st.lat, st.lon);
             if (!best || dist < best.dist) {
-              best = { id: st.id, name: `${st.nameTc}輕鐵站`, dist };
+              best = { id: String(st.id), name: `${st.nameTc}輕鐵站`, dist };
             }
           }
           if (best) {
-            setLrtStaId(best.id);
+            setLrtStaId(String(best.id));
+            setLrtPlatform('ALL');
             setTick((v) => v + 1);
             setLocateMsg({
               text: `已定位最近站點：${best.name}（約 ${Math.round(best.dist)}m）`,
@@ -1693,6 +1732,43 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
     [mtrLineCode]
   );
 
+  const mtrPlatformOptions = useMemo(
+    () => extractSortedPlatformOptions(mtrSlots.map((s) => s.platform)),
+    [mtrSlots]
+  );
+
+  const filteredMtrSlots = useMemo(
+    () => filterByPlatformLabel(mtrSlots, mtrPlatform, (s) => s.platform),
+    [mtrSlots, mtrPlatform]
+  );
+
+  const lrtPlatformOptions = useMemo(() => {
+    if (!lrtResult) return [];
+    const raw =
+      lrtResult.routeRows.length > 0
+        ? lrtResult.routeRows.map((r) => r.platformId)
+        : lrtResult.slots.map((s) => s.platform);
+    return extractSortedPlatformOptions(raw);
+  }, [lrtResult]);
+
+  const filteredLrtRouteRows = useMemo(
+    () => filterByPlatformLabel(lrtResult?.routeRows || [], lrtPlatform, (r) => r.platformId),
+    [lrtResult, lrtPlatform]
+  );
+
+  const filteredLrtSlots = useMemo(
+    () => filterByPlatformLabel(lrtResult?.slots || [], lrtPlatform, (s) => s.platform),
+    [lrtResult, lrtPlatform]
+  );
+
+  useEffect(() => {
+    setMtrPlatform('ALL');
+  }, [mtrLineCode, mtrStaCode]);
+
+  useEffect(() => {
+    setLrtPlatform('ALL');
+  }, [lrtStaId]);
+
   const busCandidates = useMemo(
     () => (busQuery.trim() ? searchLocalHkLocationCandidates(busQuery, 6).filter((c) => typeof c.lat === 'number' && typeof c.lng === 'number') : []),
     [busQuery]
@@ -1933,6 +2009,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                 setMtrLineCode(code);
                 const line = HK_MTR_LINES.find((l) => l.code === code);
                 if (line?.stations[0]) setMtrStaCode(line.stations[0].code);
+                setMtrPlatform('ALL');
               }}
               style={{ flex: 1, border: `2px solid ${INK}`, background: '#fff', padding: '7px 8px', fontWeight: 700 }}
             >
@@ -1945,7 +2022,10 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
             <select
               aria-label="選擇港鐵車站"
               value={mtrStaCode}
-              onChange={(e) => setMtrStaCode(e.target.value)}
+              onChange={(e) => {
+                setMtrStaCode(e.target.value);
+                setMtrPlatform('ALL');
+              }}
               style={{ flex: 1, border: `2px solid ${INK}`, background: '#fff', padding: '7px 8px', fontWeight: 700 }}
             >
               {selectedMtrLine.stations.map((s) => (
@@ -1955,27 +2035,64 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
               ))}
             </select>
           </div>
+          {status === 'live' && mtrPlatformOptions.length > 0 && (
+            <div
+              role="group"
+              aria-label="港鐵月台篩選"
+              style={{ display: 'flex', flexWrap: 'nowrap', gap: 6, overflowX: 'auto', paddingBottom: 2 }}
+            >
+              {['ALL', ...mtrPlatformOptions].map((plat) => {
+                const active = mtrPlatform === plat;
+                return (
+                  <button
+                    key={plat}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setMtrPlatform(plat)}
+                    style={{
+                      border: `2px solid ${active ? '#b91c1c' : INK}`,
+                      background: active ? '#b91c1c' : '#fff',
+                      color: active ? '#fff' : INK,
+                      fontSize: 11,
+                      fontWeight: 800,
+                      padding: '4px 9px',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {plat === 'ALL' ? '全部' : plat}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10 }}>
             {status === 'loading' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>載入即時 ETA…</div>}
             {status === 'unavailable' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>暫無實時班次</div>}
-            {status === 'live' && mtrSlots.slice(0, 8).map((s, i) => (
+            {status === 'live' && filteredMtrSlots.length === 0 && (
+              <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>此月台暫無即時班次</div>
+            )}
+            {status === 'live' && filteredMtrSlots.slice(0, 8).map((s, i) => (
               <div
                 key={i}
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 6,
                   padding: '6px 0',
                   borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
-                  fontSize: 13,
+                  fontSize: 12,
                   fontWeight: 800,
                 }}
               >
-                <span>
+                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {s.platform ? `${s.platform} ` : ''}
                   {formatDestDirection(s.destLabel)}
                 </span>
-                <span style={{ color: '#b91c1c', whiteSpace: 'nowrap' }}>
-                  {s.hm}（{s.minutesAway} 分）
+                <span style={{ color: '#b91c1c', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
+                  {s.hm} ({s.minutesAway}分)
                 </span>
               </div>
             ))}
@@ -1986,73 +2103,128 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
       {mode === 'lrt' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <select
+            key={`lrt-sta-${lrtStaId}`}
             aria-label="選擇輕鐵站"
-            value={lrtStaId}
-            onChange={(e) => setLrtStaId(e.target.value)}
+            value={String(lrtStaId)}
+            onChange={(e) => {
+              setLrtStaId(String(e.target.value));
+              setLrtPlatform('ALL');
+            }}
             style={{ border: `2px solid ${INK}`, background: '#fff', padding: '7px 8px', fontWeight: 700 }}
           >
             {HK_LRT_STATIONS.map((s) => (
-              <option key={s.id} value={s.id}>
+              <option key={s.id} value={String(s.id)}>
                 {s.nameTc}
               </option>
             ))}
           </select>
+          {status === 'live' && lrtPlatformOptions.length > 0 && (
+            <div
+              role="group"
+              aria-label="輕鐵月台篩選"
+              style={{ display: 'flex', flexWrap: 'nowrap', gap: 6, overflowX: 'auto', paddingBottom: 2 }}
+            >
+              {['ALL', ...lrtPlatformOptions].map((plat) => {
+                const active = lrtPlatform === plat;
+                return (
+                  <button
+                    key={plat}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setLrtPlatform(plat)}
+                    style={{
+                      border: `2px solid ${active ? '#7c3aed' : INK}`,
+                      background: active ? '#7c3aed' : '#fff',
+                      color: active ? '#fff' : INK,
+                      fontSize: 11,
+                      fontWeight: 800,
+                      padding: '4px 9px',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {plat === 'ALL' ? '全部' : plat}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10 }}>
             {status === 'loading' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>載入即時 ETA…</div>}
             {status === 'unavailable' && <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>暫無實時班次</div>}
             {status === 'live' && (
               lrtResult && lrtResult.routeRows.length > 0
-                ? lrtResult.routeRows.slice(0, 10).map((row, i) => (
-                    <div
-                      key={row.key}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        padding: '6px 0',
-                        borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
-                        fontSize: 13,
-                        fontWeight: 800,
-                      }}
-                    >
-                      <span>
-                        {formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}
-                        {row.remark ? (
-                          <span style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#b45309' }}>
-                            {row.remark}
-                          </span>
-                        ) : null}
-                      </span>
-                      <span style={{ color: '#7c3aed', whiteSpace: 'nowrap' }}>
-                        {row.slots
-                          .slice(0, 2)
-                          .map((s) => `${s.hm}（${s.minutesAway}分）`)
-                          .join(' / ')}
-                      </span>
-                    </div>
-                  ))
-                : lrtResult?.slots.slice(0, 8).map((s, i) => (
-                    <div
-                      key={i}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        padding: '6px 0',
-                        borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
-                        fontSize: 13,
-                        fontWeight: 800,
-                      }}
-                    >
-                      <span>
-                        {s.platform ? `${s.platform} ` : ''}
-                        {formatDestDirection(s.destLabel)}
-                      </span>
-                      <span style={{ color: '#7c3aed', whiteSpace: 'nowrap' }}>
-                        {s.hm}（{s.minutesAway} 分）
-                      </span>
-                    </div>
-                  ))
+                ? filteredLrtRouteRows.length === 0 ? (
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>此月台暫無即時班次</div>
+                  ) : (
+                    filteredLrtRouteRows.slice(0, 12).map((row, i) => (
+                      <div
+                        key={row.key}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '6px 0',
+                          borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
+                          fontSize: 12,
+                          fontWeight: 800,
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div
+                            title={formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}
+                          </div>
+                          {row.remark ? (
+                            <span style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#b45309' }}>
+                              {row.remark}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span style={{ color: '#7c3aed', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
+                          {row.slots
+                            .slice(0, 2)
+                            .map((s) => `${s.hm}(${s.minutesAway}分)`)
+                            .join(' / ')}
+                        </span>
+                      </div>
+                    ))
+                  )
+                : filteredLrtSlots.length === 0 ? (
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>此月台暫無即時班次</div>
+                  ) : (
+                    filteredLrtSlots.slice(0, 10).map((s, i) => (
+                      <div
+                        key={i}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '6px 0',
+                          borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
+                          fontSize: 12,
+                          fontWeight: 800,
+                        }}
+                      >
+                        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {s.platform ? `${s.platform} ` : ''}
+                          {formatDestDirection(s.destLabel)}
+                        </span>
+                        <span style={{ color: '#7c3aed', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
+                          {s.hm} ({s.minutesAway}分)
+                        </span>
+                      </div>
+                    ))
+                  )
             )}
           </div>
         </div>
