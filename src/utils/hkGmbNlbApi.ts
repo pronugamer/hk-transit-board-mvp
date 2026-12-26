@@ -542,6 +542,62 @@ export async function findNlbRoutesByNo(routeNoRaw: string): Promise<{
   return { ok: true, matches, offlineOrTimeout: false };
 }
 
+export interface BusLegArrivalEstimate {
+  stopsCount: number;
+  rideMinutes: number;
+  arrivalHm: string;
+  isEstimated: boolean;
+}
+
+/**
+ * 計算巴士上車站至目標落車站嘅剩餘車程與預計到達時間：
+ * 1. 優先參考兩站實時 ETA 差值（若存在且合理：1..120 分鐘）。
+ * 2. 否則以站數 × 平均每站 2 分鐘估算，並明確標註 `isEstimated: true`。
+ */
+export function estimateBusLegArrival(params: {
+  boardSeq: number;
+  alightSeq: number;
+  boardEta?: { hm: string; minutesAway: number } | null;
+  alightEta?: { hm: string; minutesAway: number } | null;
+  now?: Date;
+  avgMinutesPerStop?: number;
+}): BusLegArrivalEstimate | null {
+  const { boardSeq, alightSeq, boardEta, alightEta, now = new Date(), avgMinutesPerStop = 2 } = params;
+  if (!Number.isFinite(boardSeq) || !Number.isFinite(alightSeq) || alightSeq <= boardSeq) {
+    return null;
+  }
+  const stopsCount = Math.max(1, Math.round(alightSeq - boardSeq));
+
+  // Priority 1: Real ETA difference between boarding & alighting stop
+  if (
+    boardEta &&
+    alightEta &&
+    Number.isFinite(boardEta.minutesAway) &&
+    Number.isFinite(alightEta.minutesAway)
+  ) {
+    const diff = Math.round(alightEta.minutesAway - boardEta.minutesAway);
+    if (diff >= 1 && diff <= 120) {
+      return {
+        stopsCount,
+        rideMinutes: diff,
+        arrivalHm: alightEta.hm,
+        isEstimated: false,
+      };
+    }
+  }
+
+  // Priority 2: Estimate via stopsCount * avgMinutesPerStop
+  const rideMinutes = Math.max(2, Math.round(stopsCount * avgMinutesPerStop));
+  const baseMs = now.getTime() + (boardEta?.minutesAway ?? 0) * 60_000;
+  const arrivalDate = new Date(baseMs + rideMinutes * 60_000);
+  return {
+    stopsCount,
+    rideMinutes,
+    arrivalHm: formatHm(arrivalDate),
+    isEstimated: true,
+  };
+}
+
 /**
  * 輕量搜尋附近 400m 內嘅嶼巴站點（僅在 Lantau/Tung Chung 或用戶搜尋時抽樣，唔拖冧 KMB/CTB）。
  */

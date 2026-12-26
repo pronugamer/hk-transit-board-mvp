@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  estimateBusLegArrival,
   filterBusBoardRows,
   isLikelyBusRouteQuery,
   normalizeGmbRouteInfo,
@@ -127,5 +128,36 @@ describe('bus search unlock, empty ETA handling, GMB & NLB parsers', () => {
 
     // Empty ETA returns [] cleanly
     assert.deepEqual(parseNlbEtaSlots({ estimatedArrivals: [] }, now), []);
+  });
+
+  it('estimates bus leg arrival using real ETA difference first, then per-stop fallback', () => {
+    const now = new Date('2026-12-26T12:19:00+08:00');
+    const live = estimateBusLegArrival({
+      boardSeq: 5,
+      alightSeq: 10,
+      boardEta: { hm: '12:19', minutesAway: 0 },
+      alightEta: { hm: '12:31', minutesAway: 12 },
+      now,
+    });
+    assert.deepEqual(live, {
+      stopsCount: 5,
+      rideMinutes: 12,
+      arrivalHm: '12:31',
+      isEstimated: false,
+    });
+
+    const fallback = estimateBusLegArrival({
+      boardSeq: 5,
+      alightSeq: 9,
+      boardEta: { hm: '12:19', minutesAway: 0 },
+      alightEta: null,
+      now,
+    });
+    assert.equal(fallback?.stopsCount, 4);
+    assert.equal(fallback?.rideMinutes, 8);
+    assert.equal(fallback?.arrivalHm, '12:27');
+    assert.equal(fallback?.isEstimated, true);
+
+    assert.equal(estimateBusLegArrival({ boardSeq: 10, alightSeq: 5, now }), null);
   });
 });
