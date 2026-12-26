@@ -547,28 +547,249 @@ export interface BusLegArrivalEstimate {
   rideMinutes: number;
   arrivalHm: string;
   isEstimated: boolean;
+  liveSegments?: number;
+  fallbackSegments?: number;
+}
+
+export interface RouteStopWithOptionalCoords {
+  stopId: string;
+  seq: number;
+  nameTc?: string;
+  lat?: number;
+  lng?: number;
+}
+
+const ROAD_DETOUR_FACTOR = 1.3;
+
+/**
+ * 根據兩站直線距離估算單段行車時間（分鐘）：
+ * - 道路係數 1.3
+ * - 區分市區短途（15 km/h）、主幹道（24 km/h）與公路／隧道長段（38 km/h）
+ */
+export function estimateSegmentMinutesByDistance(
+  from: { lat?: number; lng?: number },
+  to: { lat?: number; lng?: number }
+): number {
+  if (
+    typeof from.lat !== 'number' ||
+    typeof from.lng !== 'number' ||
+    typeof to.lat !== 'number' ||
+    typeof to.lng !== 'number'
+  ) {
+    return 1.5;
+  }
+  const straightMeters = haversineMetersLocal(from.lat, from.lng, to.lat, to.lng);
+  if (!Number.isFinite(straightMeters) || straightMeters <= 0) return 1.0;
+  const roadMeters = straightMeters * ROAD_DETOUR_FACTOR;
+  const speedMetersPerMin =
+    straightMeters >= 1200
+      ? 38_000 / 60 // 公路／隧道長段
+      : straightMeters >= 600
+      ? 24_000 / 60 // 主幹道
+      : 15_000 / 60; // 市區短途
+  return Math.max(0.5, roadMeters / speedMetersPerMin);
 }
 
 /**
- * 計算巴士上車站至目標落車站嘅剩餘車程與預計到達時間：
- * 1. 優先參考兩站實時 ETA 差值（若存在且合理：1..120 分鐘）。
- * 2. 否則以站數 × 平均每站 2 分鐘估算，並明確標註 `isEstimated: true`。
+ * 一次過呼叫九巴全線 ETA endpoint：`route-eta/{route}/{service_type}`，
+ * 按站序（seq）分組回傳各站依 `eta_seq` 排序嘅 ETA 列表。
+ */
+export async function fetchKmbRouteEtaAllStops(
+  routeRaw: string,
+  bound: 'outbound' | 'inbound',
+  serviceType = '1',
+  now: Date = new Date()
+): Promise<{
+  ok: boolean;
+  bySeq: Map<number, NormalizedEtaSlot[]>;
+  offlineOrTimeout: boolean;
+}> {
+  const route = routeRaw.trim().toUpperCase();
+  const dirCode = bound === 'inbound' ? 'I' : 'O';
+  const bySeq = new Map<number, NormalizedEtaSlot[]>();
+  if (!route) return { ok: false, bySeq, offlineOrTimeout: false };
+
+  interface RawKmbRouteEtaItem {
+    dir?: string;
+    seq?: number | string;
+    eta_seq?: number | string;
+    eta?: string | null;
+    rmk_tc?: string;
+  }
+
+  const url = `https://data.etabus.gov.hk/v1/transport/kmb/route-eta/${encodeURIComponent(
+    route
+  )}/${encodeURIComponent(serviceType || '1')}`;
+  const res = await fetchJsonWithTimeout<{ data?: RawKmbRouteEtaItem[] }>(url, 5000);
+  if (!res.ok || !Array.isArray(res.data?.data)) {
+    return {
+      ok: false,
+      bySeq,
+      offlineOrTimeout: !res.ok && (res.reason === 'offline' || res.reason === 'timeout'),
+    };
+  }
+
+  const groupedRaw = new Map<number, Array<{ etaSeq: number; slot: NormalizedEtaSlot }>>();
+  for (const item of res.data.data) {
+    if (item.dir && item.dir !== dirCode) continue;
+    const seq = Number(item.seq);
+    if (!Number.isFinite(seq) || seq <= 0) continue;
+    if (!item.eta) continue;
+    const parsed = parseSqlOrIsoDate(item.eta);
+    if (!parsed) continue;
+    const minutesAway = Math.max(0, Math.round((parsed.getTime() - now.getTime()) / 60000));
+    const etaSeq = Number(item.eta_seq) || 1;
+    const arr = groupedRaw.get(seq) || [];
+    arr.push({
+      etaSeq,
+      slot: {
+        hm: formatHm(parsed),
+        minutesAway,
+        isImmediate: minutesAway === 0,
+        remark: (item.rmk_tc || '').trim() || undefined,
+        etaIso: parsed.toISOString(),
+      },
+    });
+    groupedRaw.set(seq, arr);
+  }
+
+  for (const [seq, entries] of groupedRaw.entries()) {
+    entries.sort((a, b) => a.etaSeq - b.etaSeq);
+    bySeq.set(seq, entries.map((e) => e.slot));
+  }
+
+  return { ok: true, bySeq, offlineOrTimeout: false };
+}
+
+/**
+ * 逐段反推累計車程估算（站 i → 站 i+1）：
+ * 1. 優先依 `eta_seq` 順序配對全線實時 ETA 時間差。
+ * 2. 若某段時間差為負數、0 或異常跳動，該段自動 fallback 用
+ *    Haversine 兩站實際距離 × 1.3 ÷ 分段平均車速（區分市區短途與公路／隧道長段）補位。
+ * 3. 若計算包含任何 fallback 段，回傳 `isEstimated: true` 供 UI 清楚標註「估算」。
+ */
+export function estimateBusLegSegmentBySegment(params: {
+  stops: RouteStopWithOptionalCoords[];
+  boardSeq: number;
+  alightSeq: number;
+  routeEtaBySeq?: Map<number, Array<{ hm: string; minutesAway: number; etaIso?: string }>>;
+  boardEta?: { hm: string; minutesAway: number } | null;
+  now?: Date;
+}): BusLegArrivalEstimate | null {
+  const { stops, boardSeq, alightSeq, routeEtaBySeq, boardEta, now = new Date() } = params;
+  if (!Number.isFinite(boardSeq) || !Number.isFinite(alightSeq) || alightSeq <= boardSeq) {
+    return null;
+  }
+
+  const ordered = stops
+    .filter((s) => s.seq >= boardSeq && s.seq <= alightSeq)
+    .sort((a, b) => a.seq - b.seq);
+
+  if (ordered.length < 2) {
+    // 若缺少中間站清單，fallback 直接用起終點距離估算
+    const stopsCount = Math.max(1, Math.round(alightSeq - boardSeq));
+    const fromStop = stops.find((s) => s.seq === boardSeq);
+    const toStop = stops.find((s) => s.seq === alightSeq);
+    const estMins =
+      fromStop && toStop
+        ? Math.max(1, Math.round(estimateSegmentMinutesByDistance(fromStop, toStop)))
+        : Math.max(1, Math.round(stopsCount * 1.5));
+    const baseMs = now.getTime() + (boardEta?.minutesAway ?? 0) * 60_000;
+    return {
+      stopsCount,
+      rideMinutes: estMins,
+      arrivalHm: formatHm(new Date(baseMs + estMins * 60_000)),
+      isEstimated: true,
+      liveSegments: 0,
+      fallbackSegments: stopsCount,
+    };
+  }
+
+  let totalMinutes = 0;
+  let liveSegments = 0;
+  let fallbackSegments = 0;
+
+  for (let i = 0; i < ordered.length - 1; i += 1) {
+    const cur = ordered[i];
+    const nxt = ordered[i + 1];
+    const curEtas = routeEtaBySeq?.get(cur.seq);
+    const nxtEtas = routeEtaBySeq?.get(nxt.seq);
+
+    const straightMeters =
+      typeof cur.lat === 'number' &&
+      typeof cur.lng === 'number' &&
+      typeof nxt.lat === 'number' &&
+      typeof nxt.lng === 'number'
+        ? haversineMetersLocal(cur.lat, cur.lng, nxt.lat, nxt.lng)
+        : 0;
+    const maxAllowedDiff = straightMeters >= 2000 ? 45 : 25;
+
+    let hopMinutes: number | null = null;
+    if (curEtas && nxtEtas && curEtas.length > 0 && nxtEtas.length > 0) {
+      // 依 eta_seq 順序配對同一班車（嘗試第 0 班起第一個合理正差值）
+      const pairCount = Math.min(curEtas.length, nxtEtas.length, 3);
+      for (let p = 0; p < pairCount; p += 1) {
+        const diff = nxtEtas[p].minutesAway - curEtas[p].minutesAway;
+        if (diff > 0 && diff <= maxAllowedDiff) {
+          hopMinutes = diff;
+          break;
+        }
+      }
+    }
+
+    if (hopMinutes !== null) {
+      totalMinutes += hopMinutes;
+      liveSegments += 1;
+    } else {
+      totalMinutes += estimateSegmentMinutesByDistance(cur, nxt);
+      fallbackSegments += 1;
+    }
+  }
+
+  const rideMinutes = Math.max(1, Math.round(totalMinutes));
+  const stopsCount = Math.max(1, ordered.length - 1);
+  const baseMs = now.getTime() + (boardEta?.minutesAway ?? 0) * 60_000;
+  const arrivalDate = new Date(baseMs + rideMinutes * 60_000);
+
+  return {
+    stopsCount,
+    rideMinutes,
+    arrivalHm: formatHm(arrivalDate),
+    isEstimated: fallbackSegments > 0,
+    liveSegments,
+    fallbackSegments,
+  };
+}
+
+/**
+ * 相容舊介面：優先參考兩站實時 ETA 差值，否則回傳距離／單段估算（唔再寫死站數 × 2 分鐘）。
  */
 export function estimateBusLegArrival(params: {
   boardSeq: number;
   alightSeq: number;
   boardEta?: { hm: string; minutesAway: number } | null;
   alightEta?: { hm: string; minutesAway: number } | null;
+  stops?: RouteStopWithOptionalCoords[];
+  routeEtaBySeq?: Map<number, Array<{ hm: string; minutesAway: number; etaIso?: string }>>;
   now?: Date;
-  avgMinutesPerStop?: number;
 }): BusLegArrivalEstimate | null {
-  const { boardSeq, alightSeq, boardEta, alightEta, now = new Date(), avgMinutesPerStop = 2 } = params;
+  const { boardSeq, alightSeq, boardEta, alightEta, stops, routeEtaBySeq, now = new Date() } = params;
   if (!Number.isFinite(boardSeq) || !Number.isFinite(alightSeq) || alightSeq <= boardSeq) {
     return null;
   }
-  const stopsCount = Math.max(1, Math.round(alightSeq - boardSeq));
 
-  // Priority 1: Real ETA difference between boarding & alighting stop
+  if (stops && stops.length > 0) {
+    return estimateBusLegSegmentBySegment({
+      stops,
+      boardSeq,
+      alightSeq,
+      routeEtaBySeq,
+      boardEta,
+      now,
+    });
+  }
+
+  const stopsCount = Math.max(1, Math.round(alightSeq - boardSeq));
   if (
     boardEta &&
     alightEta &&
@@ -582,12 +803,13 @@ export function estimateBusLegArrival(params: {
         rideMinutes: diff,
         arrivalHm: alightEta.hm,
         isEstimated: false,
+        liveSegments: stopsCount,
+        fallbackSegments: 0,
       };
     }
   }
 
-  // Priority 2: Estimate via stopsCount * avgMinutesPerStop
-  const rideMinutes = Math.max(2, Math.round(stopsCount * avgMinutesPerStop));
+  const rideMinutes = Math.max(1, Math.round(stopsCount * 1.5));
   const baseMs = now.getTime() + (boardEta?.minutesAway ?? 0) * 60_000;
   const arrivalDate = new Date(baseMs + rideMinutes * 60_000);
   return {
@@ -595,6 +817,8 @@ export function estimateBusLegArrival(params: {
     rideMinutes,
     arrivalHm: formatHm(arrivalDate),
     isEstimated: true,
+    liveSegments: 0,
+    fallbackSegments: stopsCount,
   };
 }
 

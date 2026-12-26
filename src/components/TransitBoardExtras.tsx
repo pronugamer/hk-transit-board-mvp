@@ -17,6 +17,7 @@ import {
   fetchGmbRouteDirections,
   fetchGmbRouteStopEta,
   fetchGmbRouteStops,
+  fetchKmbRouteEtaAllStops,
   fetchNearbyNlbStopsSample,
   fetchNlbRouteStops,
   fetchNlbStopEta,
@@ -1135,7 +1136,7 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
                         cursor: 'pointer',
                       }}
                     >
-                      {st.nameTc}（參考班次）
+                      {st.nameTc}（{st.dirLabelTc}・參考班次）
                     </button>
                   ))}
                 </div>
@@ -1226,7 +1227,8 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
   const [routeDetailBoardStop, setRouteDetailBoardStop] = useState<{ stopId: string; nameTc: string; seq?: number } | null>(null);
   const [routeDetailAlightStop, setRouteDetailAlightStop] = useState<{ stopId: string; nameTc: string; seq: number } | null>(null);
   const [routeDetailAlightSlots, setRouteDetailAlightSlots] = useState<Array<{ hm: string; minutesAway: number; isImmediate?: boolean }>>([]);
-  const [routeDetailStops, setRouteDetailStops] = useState<Array<{ stopId: string; nameTc: string; seq: number }>>([]);
+  const [routeDetailStops, setRouteDetailStops] = useState<Array<{ stopId: string; nameTc: string; seq: number; lat?: number; lng?: number }>>([]);
+  const [routeDetailEtaBySeq, setRouteDetailEtaBySeq] = useState<Map<number, NormalizedEtaSlot[]>>(() => new Map());
   const [routeDetailStopsStatus, setRouteDetailStopsStatus] = useState<'idle' | 'loading' | 'loaded' | 'unavailable'>('idle');
   const [routeDetailSlots, setRouteDetailSlots] = useState<Array<{ hm: string; minutesAway: number; isImmediate?: boolean }>>([]);
   const [routeDetailEtaStatus, setRouteDetailEtaStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
@@ -1245,6 +1247,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
   const [gmbEtaStatus, setGmbEtaStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
   const [gmbTick, setGmbTick] = useState(0);
   const [tramQuery, setTramQuery] = useState('');
+  const [selectedTramStopId, setSelectedTramStopId] = useState<string | null>(null);
   const [status, setStatus] = useState<'idle' | 'loading' | 'live' | 'unavailable'>('idle');
   const [tick, setTick] = useState(0);
   const [locating, setLocating] = useState(false);
@@ -1727,6 +1730,7 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
       setRouteDetailAlightStop(null);
       setRouteDetailAlightSlots([]);
       setRouteDetailStops([]);
+      setRouteDetailEtaBySeq(new Map());
       setRouteDetailStopsStatus('idle');
       setRouteDetailSlots([]);
       setRouteDetailEtaStatus('idle');
@@ -1748,7 +1752,9 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         .then((list) => {
           if (cancelled) return;
           if (list.length > 0) {
-            setRouteDetailStops(list.map((s) => ({ stopId: s.stopId, nameTc: s.nameTc, seq: s.seq })));
+            setRouteDetailStops(
+              list.map((s) => ({ stopId: s.stopId, nameTc: s.nameTc, seq: s.seq, lat: s.lat, lng: s.lng }))
+            );
             setRouteDetailStopsStatus('loaded');
           } else {
             setRouteDetailStops([]);
@@ -1760,7 +1766,16 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
           setRouteDetailStops([]);
           setRouteDetailStopsStatus('unavailable');
         });
+      // 1 次 call 取得全線各站 ETA，供「逐段反推累計」車程計算
+      fetchKmbRouteEtaAllStops(selectedBusRoute.route, selectedBusRoute.bound, selectedBusRoute.serviceType || '1')
+        .then((res) => {
+          if (!cancelled && res.ok) setRouteDetailEtaBySeq(res.bySeq);
+        })
+        .catch(() => {
+          if (!cancelled) setRouteDetailEtaBySeq(new Map());
+        });
     } else {
+      setRouteDetailEtaBySeq(new Map());
       fetchBusRouteStops(
         selectedBusRoute.operator,
         selectedBusRoute.route,
@@ -1770,7 +1785,9 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         .then((res) => {
           if (cancelled) return;
           if (res.stops.length > 0) {
-            setRouteDetailStops(res.stops.map((s) => ({ stopId: s.stopId, nameTc: s.nameTc, seq: s.seq })));
+            setRouteDetailStops(
+              res.stops.map((s) => ({ stopId: s.stopId, nameTc: s.nameTc, seq: s.seq, lat: s.lat, lng: s.lng }))
+            );
             setRouteDetailStopsStatus('loaded');
           } else {
             setRouteDetailStops([]);
@@ -2428,6 +2445,8 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                 alightSeq: routeDetailAlightStop.seq,
                 boardEta: routeDetailSlots[0] || null,
                 alightEta: routeDetailAlightSlots[0] || null,
+                stops: routeDetailStops,
+                routeEtaBySeq: routeDetailEtaBySeq,
               });
               if (!est) return null;
               return (
@@ -3640,36 +3659,100 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         </div>
       )}
 
-      {mode === 'tram' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ fontSize: 12, fontWeight: 700, color: '#b45309' }}>
-            參考班次：香港電車未接入即時 ETA API，僅列出站點作參考，不提供假到站時間。
-          </div>
-          <input
-            type="text"
-            value={tramQuery}
-            onChange={(e) => setTramQuery(e.target.value)}
-            placeholder="篩選電車站名（例如：銅鑼灣、中環）"
-            style={{ border: `2px solid ${INK}`, background: '#fff', padding: '7px 10px', fontWeight: 700 }}
-          />
-          <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {filteredTramStops.map((s) => (
-              <span
-                key={s.id}
+      {mode === 'tram' && (() => {
+        const selectedTram = selectedTramStopId
+          ? HK_TRAM_STOPS.find((s) => s.id === selectedTramStopId) ?? null
+          : null;
+        const dirList = selectedTram
+          ? HK_TRAM_STOPS.filter((s) => s.direction === selectedTram.direction)
+          : [];
+        const selIdx = selectedTram ? dirList.findIndex((s) => s.id === selectedTram.id) : -1;
+        const prevTram = selIdx > 0 ? dirList[selIdx - 1] : null;
+        const nextTram = selIdx >= 0 && selIdx < dirList.length - 1 ? dirList[selIdx + 1] : null;
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#b45309' }}>
+              參考班次：香港電車未接入即時 ETA API，點選站點可睇方向及相鄰站（不提供假到站時間）。
+            </div>
+            <input
+              type="text"
+              value={tramQuery}
+              onChange={(e) => setTramQuery(e.target.value)}
+              placeholder="篩選電車站名（例如：杜老誌道、銅鑼灣、中環）"
+              style={{ border: `2px solid ${INK}`, background: '#fff', padding: '7px 10px', fontWeight: 700 }}
+            />
+            {selectedTram && (
+              <div
                 style={{
-                  border: `2px solid ${INK}`,
+                  border: `2px solid #047857`,
                   background: '#ecfdf5',
-                  padding: '4px 8px',
+                  padding: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
                   fontSize: 12,
-                  fontWeight: 800,
                 }}
               >
-                {s.nameTc}
-              </span>
-            ))}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ fontWeight: 900, fontSize: 14, color: INK }}>
+                    {selectedTram.nameTc}（{selectedTram.dirLabelTc}）
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTramStopId(null)}
+                    style={{
+                      border: `1.5px solid ${INK}`,
+                      background: '#fff',
+                      color: INK,
+                      fontSize: 11,
+                      fontWeight: 900,
+                      padding: '2px 6px',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    收起
+                  </button>
+                </div>
+                <div style={{ fontWeight: 700, color: '#065f46' }}>
+                  方向：{selectedTram.dirLabelTc} · 地區：{selectedTram.districtTc}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontWeight: 700, color: '#334155' }}>
+                  <span>上一站：{prevTram ? `${prevTram.nameTc}（${prevTram.dirLabelTc}）` : '總站／起點'}</span>
+                  <span>下一站：{nextTram ? `${nextTram.nameTc}（${nextTram.dirLabelTc}）` : '總站／終點'}</span>
+                </div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b' }}>
+                  參考服務時間：每日約 05:15–00:00 · 平均約 4–8 分鐘一班（參考資料，非實時到站時間）
+                </div>
+              </div>
+            )}
+            <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 10, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {filteredTramStops.map((s) => {
+                const active = selectedTramStopId === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setSelectedTramStopId(active ? null : s.id)}
+                    style={{
+                      border: `2px solid ${active ? '#047857' : INK}`,
+                      background: active ? '#047857' : '#ecfdf5',
+                      color: active ? '#fff' : INK,
+                      padding: '4px 8px',
+                      fontSize: 12,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {s.nameTc}（{s.dirLabelTc}）
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {mode === 'ferry' && (
         <div style={{ border: `2px solid ${INK}`, background: '#fff', padding: 12, fontSize: 13, fontWeight: 700, color: '#64748b' }}>

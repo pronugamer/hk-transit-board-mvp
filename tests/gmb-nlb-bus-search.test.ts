@@ -2,6 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   estimateBusLegArrival,
+  estimateBusLegSegmentBySegment,
+  estimateSegmentMinutesByDistance,
   filterBusBoardRows,
   isLikelyBusRouteQuery,
   normalizeGmbRouteInfo,
@@ -144,6 +146,8 @@ describe('bus search unlock, empty ETA handling, GMB & NLB parsers', () => {
       rideMinutes: 12,
       arrivalHm: '12:31',
       isEstimated: false,
+      liveSegments: 5,
+      fallbackSegments: 0,
     });
 
     const fallback = estimateBusLegArrival({
@@ -154,10 +158,64 @@ describe('bus search unlock, empty ETA handling, GMB & NLB parsers', () => {
       now,
     });
     assert.equal(fallback?.stopsCount, 4);
-    assert.equal(fallback?.rideMinutes, 8);
-    assert.equal(fallback?.arrivalHm, '12:27');
+    assert.equal(fallback?.rideMinutes, 6);
+    assert.equal(fallback?.arrivalHm, '12:25');
     assert.equal(fallback?.isEstimated, true);
 
     assert.equal(estimateBusLegArrival({ boardSeq: 10, alightSeq: 5, now }), null);
+  });
+
+  it('accumulates segment-by-segment ETA diffs with Haversine fallback on invalid hops', () => {
+    const now = new Date('2026-12-26T16:20:00+08:00');
+    const stops = [
+      { stopId: 'S1', seq: 1, lat: 22.3193, lng: 114.1694 },
+      { stopId: 'S2', seq: 2, lat: 22.3230, lng: 114.1690 }, // ~410m urban
+      { stopId: 'S3', seq: 3, lat: 22.3268, lng: 114.1685 }, // ~425m urban
+      { stopId: 'S4', seq: 4, lat: 22.3500, lng: 114.1680 }, // ~2.6km highway/tunnel
+    ];
+
+    // All live valid hops: 1->2 (+3), 2->3 (+4), 3->4 (+6) => 13 min, isEstimated=false
+    const allLiveMap = new Map<number, Array<{ hm: string; minutesAway: number }>>([
+      [1, [{ hm: '16:21', minutesAway: 1 }]],
+      [2, [{ hm: '16:24', minutesAway: 4 }]],
+      [3, [{ hm: '16:28', minutesAway: 8 }]],
+      [4, [{ hm: '16:34', minutesAway: 14 }]],
+    ]);
+    const liveRes = estimateBusLegSegmentBySegment({
+      stops,
+      boardSeq: 1,
+      alightSeq: 4,
+      routeEtaBySeq: allLiveMap,
+      boardEta: { hm: '16:21', minutesAway: 1 },
+      now,
+    });
+    assert.equal(liveRes?.rideMinutes, 13);
+    assert.equal(liveRes?.isEstimated, false);
+    assert.equal(liveRes?.liveSegments, 3);
+    assert.equal(liveRes?.fallbackSegments, 0);
+
+    // Mixed: hop 2->3 has negative/0 diff (drag-bus mismatch), falls back to distance estimate
+    const mixedMap = new Map<number, Array<{ hm: string; minutesAway: number }>>([
+      [1, [{ hm: '16:21', minutesAway: 1 }]],
+      [2, [{ hm: '16:24', minutesAway: 4 }]],
+      [3, [{ hm: '16:24', minutesAway: 4 }]], // 0 diff -> fallback!
+      [4, [{ hm: '16:30', minutesAway: 10 }]],
+    ]);
+    const mixedRes = estimateBusLegSegmentBySegment({
+      stops,
+      boardSeq: 1,
+      alightSeq: 4,
+      routeEtaBySeq: mixedMap,
+      boardEta: { hm: '16:21', minutesAway: 1 },
+      now,
+    });
+    assert.equal(mixedRes?.isEstimated, true);
+    assert.equal(mixedRes?.liveSegments, 2);
+    assert.equal(mixedRes?.fallbackSegments, 1);
+
+    // Urban vs highway speed scaling
+    const urbanMin = estimateSegmentMinutesByDistance(stops[0], stops[1]);
+    const highwayMin = estimateSegmentMinutesByDistance(stops[2], stops[3]);
+    assert.ok(highwayMin > urbanMin);
   });
 });
