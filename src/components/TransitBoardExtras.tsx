@@ -45,6 +45,13 @@ import {
   type TripStopRef,
 } from '../utils/tripBoard';
 import { estimateWalkMinutesHaversine } from '../utils/walkEta';
+import {
+  buildLrtTrackingStations,
+  buildMtrTrackingStations,
+  readLiveTrackingEnabled,
+  saveLiveTrackingEnabled,
+  type TrackedTrainTarget,
+} from '../utils/liveTrainTracking';
 
 export type TransitModeKey = 'bus' | 'mtr' | 'lrt' | 'tram' | 'ferry' | 'walk';
 
@@ -1166,6 +1173,11 @@ export const SegmentModePickerSheet: React.FC<SegmentModePickerSheetProps> = ({
 
 interface StationArrivalBoardProps {
   onBack: () => void;
+  liveTrackingEnabled?: boolean;
+  onToggleLiveTracking?: (enabled: boolean) => void;
+  trackedTrain?: TrackedTrainTarget | null;
+  onTrackTrain?: (target: TrackedTrainTarget) => void;
+  onStopTracking?: () => void;
 }
 
 type ArrivalModeKey = Exclude<TransitModeKey, 'walk'> | 'gmb';
@@ -1191,7 +1203,38 @@ const ARRIVAL_MODE_TABS: Array<{ key: ArrivalModeKey; label: string; color: stri
   { key: 'ferry', label: '渡輪', color: '#0369a1' },
 ];
 
-export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack }) => {
+export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({
+  onBack,
+  liveTrackingEnabled: controlledLiveTracking,
+  onToggleLiveTracking,
+  trackedTrain: controlledTrackedTrain,
+  onTrackTrain,
+  onStopTracking,
+}) => {
+  const [localLiveTracking, setLocalLiveTracking] = useState<boolean>(() =>
+    readLiveTrackingEnabled()
+  );
+  const [localTrackedTrain, setLocalTrackedTrain] = useState<TrackedTrainTarget | null>(null);
+  const liveTrackingEnabled =
+    controlledLiveTracking !== undefined ? controlledLiveTracking : localLiveTracking;
+  const activeTrackedTrain =
+    controlledTrackedTrain !== undefined ? controlledTrackedTrain : localTrackedTrain;
+  const toggleLiveTracking = () => {
+    const next = !liveTrackingEnabled;
+    if (controlledLiveTracking === undefined) {
+      setLocalLiveTracking(next);
+      saveLiveTrackingEnabled(next);
+    }
+    if (!next) {
+      if (controlledTrackedTrain === undefined) setLocalTrackedTrain(null);
+      onStopTracking?.();
+    }
+    onToggleLiveTracking?.(next);
+  };
+  const triggerTrackTrain = (target: TrackedTrainTarget) => {
+    if (controlledTrackedTrain === undefined) setLocalTrackedTrain(target);
+    onTrackTrain?.(target);
+  };
   const [mode, setMode] = useState<ArrivalModeKey>('mtr');
   const [mtrLineCode, setMtrLineCode] = useState(HK_MTR_LINES[0]?.code || 'TWL');
   const [mtrStaCode, setMtrStaCode] = useState(HK_MTR_LINES[0]?.stations[0]?.code || 'CEN');
@@ -2131,6 +2174,43 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
         })}
       </div>
 
+      {(mode === 'mtr' || mode === 'lrt') && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            border: `2px solid ${INK}`,
+            background: '#fff',
+            padding: '5px 8px',
+          }}
+        >
+          <span style={{ fontSize: 11, fontWeight: 800, color: INK, whiteSpace: 'nowrap' }}>
+            Live Tracking 模式
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={liveTrackingEnabled}
+            onClick={toggleLiveTracking}
+            style={{
+              border: `2px solid ${INK}`,
+              background: liveTrackingEnabled ? '#15803d' : '#e2e8f0',
+              color: liveTrackingEnabled ? '#fff' : INK,
+              fontSize: 11,
+              fontWeight: 800,
+              padding: '2px 9px',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            {liveTrackingEnabled ? '已開啟' : '已關閉'}
+          </button>
+        </div>
+      )}
+
       {mode === 'mtr' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -2206,29 +2286,93 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
             {status === 'live' && filteredMtrSlots.length === 0 && (
               <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>此月台暫無即時班次</div>
             )}
-            {status === 'live' && filteredMtrSlots.slice(0, 8).map((s, i) => (
-              <div
-                key={i}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 0',
-                  borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
-                  fontSize: 12,
-                  fontWeight: 800,
-                }}
-              >
-                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {s.platform ? `${s.platform} ` : ''}
-                  {formatDestDirection(s.destLabel)}
-                </span>
-                <span style={{ color: '#b91c1c', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
-                  {s.hm} ({s.minutesAway}分)
-                </span>
-              </div>
-            ))}
+            {status === 'live' && filteredMtrSlots.slice(0, 8).map((s, i) => {
+              const targetStationObj = selectedMtrLine.stations.find((st) => st.code === mtrStaCode);
+              const trackId = `mtr-${selectedMtrLine.code}-${mtrStaCode}-${s.platform || ''}-${s.destLabel || ''}-${s.hm}-${i}`;
+              const isTrackingThis = activeTrackedTrain?.id === trackId;
+              const startMtrTrack = () => {
+                if (!liveTrackingEnabled) return;
+                const seq = buildMtrTrackingStations(selectedMtrLine.code, mtrStaCode, s.destLabel);
+                triggerTrackTrain({
+                  id: trackId,
+                  mode: 'mtr',
+                  lineCode: selectedMtrLine.code,
+                  lineName: selectedMtrLine.nameTc,
+                  lineColor: selectedMtrLine.color,
+                  targetStationId: mtrStaCode,
+                  targetStationName: targetStationObj?.nameTc || mtrStaCode,
+                  destLabel: (s.destLabel || '').trim(),
+                  platform: s.platform,
+                  etaHm: s.hm,
+                  etaMinutesAtSelect: Math.max(0, s.minutesAway),
+                  selectedAtMs: Date.now(),
+                  stations: seq.stations,
+                  targetStationIndex: seq.targetStationIndex,
+                });
+              };
+              return (
+                <div
+                  key={i}
+                  role={liveTrackingEnabled ? 'button' : undefined}
+                  tabIndex={liveTrackingEnabled ? 0 : undefined}
+                  onClick={liveTrackingEnabled ? startMtrTrack : undefined}
+                  onKeyDown={
+                    liveTrackingEnabled
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            startMtrTrack();
+                          }
+                        }
+                      : undefined
+                  }
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 4px',
+                    borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
+                    fontSize: 12,
+                    fontWeight: 800,
+                    background: isTrackingThis ? '#fef2f2' : 'transparent',
+                    cursor: liveTrackingEnabled ? 'pointer' : 'default',
+                  }}
+                >
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {s.platform ? `${s.platform} ` : ''}
+                    {formatDestDirection(s.destLabel)}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    <span style={{ color: '#b91c1c', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
+                      {s.hm} ({s.minutesAway}分)
+                    </span>
+                    {liveTrackingEnabled && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startMtrTrack();
+                        }}
+                        style={{
+                          border: `2px solid ${INK}`,
+                          background: isTrackingThis ? '#b91c1c' : '#fde68a',
+                          color: isTrackingThis ? '#fff' : INK,
+                          fontSize: 10,
+                          fontWeight: 800,
+                          padding: '2px 6px',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {isTrackingThis ? '追蹤中' : '追蹤'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -2291,72 +2435,200 @@ export const StationArrivalBoard: React.FC<StationArrivalBoardProps> = ({ onBack
                 ? filteredLrtRouteRows.length === 0 ? (
                     <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>此月台暫無即時班次</div>
                   ) : (
-                    filteredLrtRouteRows.slice(0, 12).map((row, i) => (
-                      <div
-                        key={row.key}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '6px 0',
-                          borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
-                          fontSize: 12,
-                          fontWeight: 800,
-                        }}
-                      >
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div
-                            title={formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}
-                            style={{
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}
+                    filteredLrtRouteRows.slice(0, 12).map((row, i) => {
+                      const firstSlot = row.slots[0];
+                      const stationObj = HK_LRT_STATIONS.find((st) => String(st.id) === String(lrtStaId));
+                      const trackId = `lrt-${lrtStaId}-${row.key}`;
+                      const isTrackingThis = activeTrackedTrain?.id === trackId;
+                      const startLrtTrack = () => {
+                        if (!liveTrackingEnabled || !firstSlot) return;
+                        const seq = buildLrtTrackingStations(row.routeNo, String(lrtStaId), row.destTc);
+                        triggerTrackTrain({
+                          id: trackId,
+                          mode: 'lrt',
+                          lineName: row.routeNo ? `輕鐵 ${row.routeNo}` : '輕鐵',
+                          lineColor: '#7c3aed',
+                          routeNo: row.routeNo,
+                          targetStationId: String(lrtStaId),
+                          targetStationName: stationObj?.nameTc || String(lrtStaId),
+                          destLabel: (row.destTc || '').trim(),
+                          platform: row.platformId && row.platformId > 0 ? `${row.platformId}號月台` : undefined,
+                          etaHm: firstSlot.hm,
+                          etaMinutesAtSelect: Math.max(0, firstSlot.minutesAway),
+                          selectedAtMs: Date.now(),
+                          stations: seq.stations,
+                          targetStationIndex: seq.targetStationIndex,
+                        });
+                      };
+                      return (
+                        <div
+                          key={row.key}
+                          role={liveTrackingEnabled && firstSlot ? 'button' : undefined}
+                          tabIndex={liveTrackingEnabled && firstSlot ? 0 : undefined}
+                          onClick={liveTrackingEnabled && firstSlot ? startLrtTrack : undefined}
+                          onKeyDown={
+                            liveTrackingEnabled && firstSlot
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    startLrtTrack();
+                                  }
+                                }
+                              : undefined
+                          }
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '6px 4px',
+                            borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
+                            fontSize: 12,
+                            fontWeight: 800,
+                            background: isTrackingThis ? '#f5f3ff' : 'transparent',
+                            cursor: liveTrackingEnabled && firstSlot ? 'pointer' : 'default',
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div
+                              title={formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {formatLrtRowLabel(row.routeNo, row.platformId, row.destTc)}
+                            </div>
+                            {row.remark ? (
+                              <span style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#b45309' }}>
+                                {row.remark}
+                              </span>
+                            ) : null}
                           </div>
-                          {row.remark ? (
-                            <span style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#b45309' }}>
-                              {row.remark}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            <span style={{ color: '#7c3aed', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
+                              {row.slots
+                                .slice(0, 2)
+                                .map((s) => `${s.hm}(${s.minutesAway}分)`)
+                                .join(' / ')}
                             </span>
-                          ) : null}
+                            {liveTrackingEnabled && firstSlot && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  startLrtTrack();
+                                }}
+                                style={{
+                                  border: `2px solid ${INK}`,
+                                  background: isTrackingThis ? '#7c3aed' : '#fde68a',
+                                  color: isTrackingThis ? '#fff' : INK,
+                                  fontSize: 10,
+                                  fontWeight: 800,
+                                  padding: '2px 6px',
+                                  cursor: 'pointer',
+                                  whiteSpace: 'nowrap',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {isTrackingThis ? '追蹤中' : '追蹤'}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <span style={{ color: '#7c3aed', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
-                          {row.slots
-                            .slice(0, 2)
-                            .map((s) => `${s.hm}(${s.minutesAway}分)`)
-                            .join(' / ')}
-                        </span>
-                      </div>
-                    ))
+                      );
+                    })
                   )
                 : filteredLrtSlots.length === 0 ? (
                     <div style={{ fontSize: 13, fontWeight: 700, color: '#64748b' }}>此月台暫無即時班次</div>
                   ) : (
-                    filteredLrtSlots.slice(0, 10).map((s, i) => (
-                      <div
-                        key={i}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '6px 0',
-                          borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
-                          fontSize: 12,
-                          fontWeight: 800,
-                        }}
-                      >
-                        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {s.platform ? `${s.platform} ` : ''}
-                          {formatDestDirection(s.destLabel)}
-                        </span>
-                        <span style={{ color: '#7c3aed', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
-                          {s.hm} ({s.minutesAway}分)
-                        </span>
-                      </div>
-                    ))
+                    filteredLrtSlots.slice(0, 10).map((s, i) => {
+                      const stationObj = HK_LRT_STATIONS.find((st) => String(st.id) === String(lrtStaId));
+                      const trackId = `lrt-slot-${lrtStaId}-${s.platform || ''}-${s.destLabel || ''}-${s.hm}-${i}`;
+                      const isTrackingThis = activeTrackedTrain?.id === trackId;
+                      const startLrtSlotTrack = () => {
+                        if (!liveTrackingEnabled) return;
+                        const seq = buildLrtTrackingStations(undefined, String(lrtStaId), s.destLabel);
+                        triggerTrackTrain({
+                          id: trackId,
+                          mode: 'lrt',
+                          lineName: '輕鐵',
+                          lineColor: '#7c3aed',
+                          targetStationId: String(lrtStaId),
+                          targetStationName: stationObj?.nameTc || String(lrtStaId),
+                          destLabel: (s.destLabel || '').trim(),
+                          platform: s.platform,
+                          etaHm: s.hm,
+                          etaMinutesAtSelect: Math.max(0, s.minutesAway),
+                          selectedAtMs: Date.now(),
+                          stations: seq.stations,
+                          targetStationIndex: seq.targetStationIndex,
+                        });
+                      };
+                      return (
+                        <div
+                          key={i}
+                          role={liveTrackingEnabled ? 'button' : undefined}
+                          tabIndex={liveTrackingEnabled ? 0 : undefined}
+                          onClick={liveTrackingEnabled ? startLrtSlotTrack : undefined}
+                          onKeyDown={
+                            liveTrackingEnabled
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    startLrtSlotTrack();
+                                  }
+                                }
+                              : undefined
+                          }
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '6px 4px',
+                            borderBottom: i === 0 ? 'none' : '1px solid #e2e8f0',
+                            fontSize: 12,
+                            fontWeight: 800,
+                            background: isTrackingThis ? '#f5f3ff' : 'transparent',
+                            cursor: liveTrackingEnabled ? 'pointer' : 'default',
+                          }}
+                        >
+                          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {s.platform ? `${s.platform} ` : ''}
+                            {formatDestDirection(s.destLabel)}
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            <span style={{ color: '#7c3aed', whiteSpace: 'nowrap', flexShrink: 0, fontSize: 11 }}>
+                              {s.hm} ({s.minutesAway}分)
+                            </span>
+                            {liveTrackingEnabled && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  startLrtSlotTrack();
+                                }}
+                                style={{
+                                  border: `2px solid ${INK}`,
+                                  background: isTrackingThis ? '#7c3aed' : '#fde68a',
+                                  color: isTrackingThis ? '#fff' : INK,
+                                  fontSize: 10,
+                                  fontWeight: 800,
+                                  padding: '2px 6px',
+                                  cursor: 'pointer',
+                                  whiteSpace: 'nowrap',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {isTrackingThis ? '追蹤中' : '追蹤'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
                   )
             )}
           </div>

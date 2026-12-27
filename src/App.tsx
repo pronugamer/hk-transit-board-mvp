@@ -44,6 +44,12 @@ import {
 } from './components/TransitBoardExtras';
 import { resolveLiveBusRouteMeta } from './utils/hkRouteMatcher';
 import { fetchWalkEta } from './utils/walkEta';
+import { LiveTrainTrackerBar } from './components/LiveTrainTrackerBar';
+import {
+  readLiveTrackingEnabled,
+  saveLiveTrackingEnabled,
+  type TrackedTrainTarget,
+} from './utils/liveTrainTracking';
 
 type Screen = 'setup' | 'custom' | 'live';
 type SameStopState = 'idle' | 'loading' | 'live' | 'unavailable';
@@ -211,6 +217,15 @@ export const App: React.FC = () => {
   );
   const [screen, setScreen] = useState<Screen>('setup');
   const [arrivalBoardOpen, setArrivalBoardOpen] = useState(false);
+  const [liveTrackingEnabled, setLiveTrackingEnabled] = useState<boolean>(() =>
+    readLiveTrackingEnabled()
+  );
+  const [trackedTrain, setTrackedTrain] = useState<TrackedTrainTarget | null>(null);
+  const handleToggleLiveTracking = useCallback((enabled: boolean) => {
+    setLiveTrackingEnabled(enabled);
+    saveLiveTrackingEnabled(enabled);
+    if (!enabled) setTrackedTrain(null);
+  }, []);
   const [modePickerSegmentId, setModePickerSegmentId] = useState<string | null>(null);
   const [stopPicker, setStopPicker] = useState<{
     role: 'board' | 'alight';
@@ -818,7 +833,14 @@ export const App: React.FC = () => {
       </header>
 
       {arrivalBoardOpen ? (
-        <StationArrivalBoard onBack={() => setArrivalBoardOpen(false)} />
+        <StationArrivalBoard
+          onBack={() => setArrivalBoardOpen(false)}
+          liveTrackingEnabled={liveTrackingEnabled}
+          onToggleLiveTracking={handleToggleLiveTracking}
+          trackedTrain={trackedTrain}
+          onTrackTrain={(t) => setTrackedTrain(t)}
+          onStopTracking={() => setTrackedTrain(null)}
+        />
       ) : (
         <>
           {screen !== 'live' && (
@@ -1343,6 +1365,13 @@ export const App: React.FC = () => {
         onSelectTramStop={handleSelectTramForSegment}
         onClose={() => setModePickerSegmentId(null)}
       />
+
+      {trackedTrain && (
+        <LiveTrainTrackerBar
+          target={trackedTrain}
+          onStop={() => setTrackedTrain(null)}
+        />
+      )}
 
       <footer className="board-footer">
         <div>資料來源：香港政府開放數據 (data.gov.hk)，電車／渡輪為參考班次</div>
