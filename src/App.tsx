@@ -45,6 +45,7 @@ import {
 import { resolveLiveBusRouteMeta } from './utils/hkRouteMatcher';
 import { fetchWalkEta } from './utils/walkEta';
 import { LiveTrainTrackerBar } from './components/LiveTrainTrackerBar';
+import { SpecialTrafficPanel } from './components/SpecialTrafficPanel';
 import {
   readLiveTrackingEnabled,
   saveLiveTrackingEnabled,
@@ -217,6 +218,7 @@ export const App: React.FC = () => {
   );
   const [screen, setScreen] = useState<Screen>('setup');
   const [arrivalBoardOpen, setArrivalBoardOpen] = useState(false);
+  const [trafficOpen, setTrafficOpen] = useState(false);
   const [liveTrackingEnabled, setLiveTrackingEnabled] = useState<boolean>(() =>
     readLiveTrackingEnabled()
   );
@@ -815,21 +817,37 @@ export const App: React.FC = () => {
           ) : null}
           <div>
             <h1 style={{ margin: 0, fontSize: 21, fontWeight: 900 }}>
-              {arrivalBoardOpen ? '到站看板' : screen === 'live' ? '行程進行中' : '香港行程看板 MVP'}
+              {arrivalBoardOpen ? '到站看板' : trafficOpen ? '即時交通' : screen === 'live' ? '行程進行中' : '香港行程看板 MVP'}
             </h1>
             <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
               公開即時 ETA（九巴／城巴／港鐵／輕鐵）· 冇數據誠實標示 unavailable
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          className={`btn${arrivalBoardOpen ? ' btn-primary' : ''}`}
-          style={!arrivalBoardOpen ? { background: '#fde68a' } : undefined}
-          onClick={() => setArrivalBoardOpen((v) => !v)}
-        >
-          到站看板
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            type="button"
+            className={`btn${arrivalBoardOpen ? ' btn-primary' : ''}`}
+            style={!arrivalBoardOpen ? { background: '#fde68a', whiteSpace: 'nowrap', flexShrink: 0 } : { whiteSpace: 'nowrap', flexShrink: 0 }}
+            onClick={() => {
+              setTrafficOpen(false);
+              setArrivalBoardOpen((v) => !v);
+            }}
+          >
+            到站看板
+          </button>
+          <button
+            type="button"
+            className={`btn${trafficOpen ? ' btn-primary' : ''}`}
+            style={!trafficOpen ? { background: '#fdf3d8', whiteSpace: 'nowrap', flexShrink: 0 } : { whiteSpace: 'nowrap', flexShrink: 0 }}
+            onClick={() => {
+              setArrivalBoardOpen(false);
+              setTrafficOpen((v) => !v);
+            }}
+          >
+            即時交通
+          </button>
+        </div>
       </header>
 
       {arrivalBoardOpen ? (
@@ -841,6 +859,8 @@ export const App: React.FC = () => {
           onTrackTrain={(t) => setTrackedTrain(t)}
           onStopTracking={() => setTrackedTrain(null)}
         />
+      ) : trafficOpen ? (
+        <SpecialTrafficPanel onBack={() => setTrafficOpen(false)} />
       ) : (
         <>
           {screen !== 'live' && (
