@@ -823,7 +823,11 @@ export const App: React.FC = () => {
   );
 
   return (
-    <div className="board-shell" data-board-theme={boardThemeId}>
+    <div
+      className="board-shell"
+      data-board-theme={boardThemeId}
+      data-theme={boardThemeId === 'cyberpunk-16bit' ? 'cyberpunk' : 'default'}
+    >
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {screen === 'live' && !arrivalBoardOpen ? (

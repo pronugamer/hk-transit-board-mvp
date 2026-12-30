@@ -4,7 +4,8 @@
  */
 
 :root,
-[data-board-theme='classic-street'] {
+[data-board-theme='classic-street'],
+[data-theme='default'] {
   --tb-bg: #0b1026;
   --tb-surface: #fdf3d8;
   --tb-surface-elevated: #ffffff;
@@ -24,23 +25,27 @@
 }
 
 /* ============================================================================
- * Cyberpunk 16-bit Pixel Art Theme
+ * Cyberpunk 16-bit Pixel Art — Full-Page HUD Theme
  * Obsidian dark night + Neon Cyan (#00f0ff) + Amber (#ffb000) + Crisp Pixels
  * ============================================================================ */
-[data-board-theme='cyberpunk-16bit'] {
+[data-board-theme='cyberpunk-16bit'],
+[data-theme='cyberpunk'] {
   --tb-bg: #050a14;
-  --tb-surface: #0b1322;
-  --tb-surface-elevated: #0f1b30;
+  --tb-surface: #0b1220;
+  --tb-surface-elevated: #111827;
+  --tb-surface-soft: #0f1b30;
   --tb-border: #00f0ff;
+  --tb-border-subtle: rgba(0, 240, 255, 0.42);
   --tb-text: #e6f7ff;
   --tb-text-on-bg: #00f0ff;
-  --tb-text-muted: #7aa3b8;
+  --tb-text-muted: #8ab4c9;
   --tb-accent: #00f0ff;
   --tb-cyan: #00f0ff;
   --tb-amber: #ffb000;
+  --tb-amber-bg: #231a05;
   --tb-emerald: #00e676;
   --tb-magenta: #ff2a85;
-  --tb-shadow: 3px 3px 0 rgba(0, 240, 255, 0.32);
+  --tb-shadow: 3px 3px 0 rgba(0, 240, 255, 0.3);
   --tb-sky-bg: #050a14;
   --tb-road-bg: #060e1c;
 
@@ -52,6 +57,10 @@
   background-size: 16px 16px;
 }
 
+/* Headings */
+[data-theme='cyberpunk'] h1,
+[data-theme='cyberpunk'] h2,
+[data-theme='cyberpunk'] h3,
 [data-board-theme='cyberpunk-16bit'] h1,
 [data-board-theme='cyberpunk-16bit'] h2,
 [data-board-theme='cyberpunk-16bit'] h3 {
@@ -59,6 +68,10 @@
   text-shadow: 0 0 8px rgba(0, 240, 255, 0.35);
 }
 
+/* Structural cards & arrival board */
+[data-theme='cyberpunk'] section[aria-label='到站看板'],
+[data-theme='cyberpunk'] .card,
+[data-theme='cyberpunk'] .seg-row,
 [data-board-theme='cyberpunk-16bit'] section[aria-label='到站看板'],
 [data-board-theme='cyberpunk-16bit'] .card,
 [data-board-theme='cyberpunk-16bit'] .seg-row {
@@ -68,6 +81,90 @@
   box-shadow: var(--tb-shadow) !important;
 }
 
+/* Override hardcoded CREAM (#fdf3d8 / rgb(253, 243, 216)) panels, buttons & modals */
+[data-theme='cyberpunk'] [style*='253, 243, 216'],
+[data-theme='cyberpunk'] [style*='#fdf3d8'],
+[data-theme='cyberpunk'] [style*='#FDF3D8'],
+[data-board-theme='cyberpunk-16bit'] [style*='253, 243, 216'],
+[data-board-theme='cyberpunk-16bit'] [style*='#fdf3d8'] {
+  background: var(--tb-surface) !important;
+  color: var(--tb-text) !important;
+  border-color: var(--tb-border) !important;
+  box-shadow: 3px 3px 0 rgba(0, 240, 255, 0.28) !important;
+}
+
+/* Override hardcoded WHITE (#fff / #ffffff / rgb(255, 255, 255)) cards, rows, chips & dialogs */
+[data-theme='cyberpunk'] [style*='background: rgb(255, 255, 255)'],
+[data-theme='cyberpunk'] [style*='background: #fff'],
+[data-theme='cyberpunk'] [style*='background:#fff'],
+[data-board-theme='cyberpunk-16bit'] [style*='background: rgb(255, 255, 255)'],
+[data-board-theme='cyberpunk-16bit'] [style*='background: #fff'],
+[data-board-theme='cyberpunk-16bit'] [style*='background:#fff'] {
+  background: var(--tb-surface-elevated) !important;
+  color: var(--tb-text) !important;
+  border-color: var(--tb-border-subtle) !important;
+}
+
+/* Override soft cream / orange-tinted active chips (#ffedd5, #fef3c7, #fde68a, #dbeafe) */
+[data-theme='cyberpunk'] [style*='253, 230, 138'],
+[data-theme='cyberpunk'] [style*='#fde68a'],
+[data-theme='cyberpunk'] [style*='254, 243, 199'],
+[data-theme='cyberpunk'] [style*='#fef3c7'],
+[data-theme='cyberpunk'] [style*='255, 237, 213'],
+[data-theme='cyberpunk'] [style*='#ffedd5'],
+[data-board-theme='cyberpunk-16bit'] [style*='253, 230, 138'],
+[data-board-theme='cyberpunk-16bit'] [style*='#fde68a'],
+[data-board-theme='cyberpunk-16bit'] [style*='254, 243, 199'],
+[data-board-theme='cyberpunk-16bit'] [style*='#fef3c7'],
+[data-board-theme='cyberpunk-16bit'] [style*='255, 237, 213'],
+[data-board-theme='cyberpunk-16bit'] [style*='#ffedd5'] {
+  background: var(--tb-amber-bg) !important;
+  color: var(--tb-amber) !important;
+  border-color: var(--tb-amber) !important;
+}
+
+[data-theme='cyberpunk'] [style*='219, 234, 254'],
+[data-theme='cyberpunk'] [style*='#dbeafe'],
+[data-theme='cyberpunk'] [style*='224, 242, 254'],
+[data-theme='cyberpunk'] [style*='#e0f2fe'] {
+  background: #0a2236 !important;
+  color: var(--tb-cyan) !important;
+  border-color: var(--tb-cyan) !important;
+}
+
+/* Override inactive dark-indigo tab buttons (#2b3358) */
+[data-theme='cyberpunk'] [style*='43, 51, 88'],
+[data-theme='cyberpunk'] [style*='#2b3358'] {
+  background: #0b1322 !important;
+  color: #8ab4c9 !important;
+  border-color: rgba(0, 240, 255, 0.35) !important;
+}
+
+/* Override light gray chips/off switches (#e2e8f0 / #f1f5f9 / #e5e7eb) */
+[data-theme='cyberpunk'] [style*='226, 232, 240'],
+[data-theme='cyberpunk'] [style*='#e2e8f0'],
+[data-theme='cyberpunk'] [style*='241, 245, 249'],
+[data-theme='cyberpunk'] [style*='#f1f5f9'],
+[data-theme='cyberpunk'] [style*='229, 231, 235'],
+[data-theme='cyberpunk'] [style*='#e5e7eb'] {
+  background: #172235 !important;
+  color: #cbd5e1 !important;
+  border-color: rgba(0, 240, 255, 0.3) !important;
+}
+
+/* Primary orange CTAs (開始行程 / active toggles) -> high-contrast Cyberpunk Amber */
+[data-theme='cyberpunk'] button[style*='249, 115, 22'],
+[data-theme='cyberpunk'] button[style*='#f97316'],
+[data-theme='cyberpunk'] .btn-primary {
+  background: var(--tb-amber) !important;
+  color: #050a14 !important;
+  border-color: #ffe08a !important;
+  box-shadow: 3px 3px 0 rgba(255, 176, 0, 0.45) !important;
+}
+
+/* Inputs & selects */
+[data-theme='cyberpunk'] input[type='text'],
+[data-theme='cyberpunk'] select,
 [data-board-theme='cyberpunk-16bit'] input[type='text'],
 [data-board-theme='cyberpunk-16bit'] select {
   background: #07101f !important;
@@ -75,10 +172,51 @@
   border-color: rgba(0, 240, 255, 0.65) !important;
 }
 
+[data-theme='cyberpunk'] input::placeholder,
 [data-board-theme='cyberpunk-16bit'] input::placeholder {
-  color: #5c7d92 !important;
+  color: #668ca3 !important;
 }
 
+/* Readable dark-mode typography for hardcoded INK & muted slate colors */
+[data-theme='cyberpunk'] [style*='color: rgb(20, 27, 52)'],
+[data-theme='cyberpunk'] [style*='color: #141b34'],
+[data-theme='cyberpunk'] [style*='color:#141b34'] {
+  color: var(--tb-text) !important;
+}
+
+[data-theme='cyberpunk'] [style*='color: rgb(71, 85, 105)'],
+[data-theme='cyberpunk'] [style*='color: #475569'],
+[data-theme='cyberpunk'] [style*='color: rgb(100, 116, 139)'],
+[data-theme='cyberpunk'] [style*='color: #64748b'],
+[data-theme='cyberpunk'] [style*='color: rgb(51, 65, 85)'],
+[data-theme='cyberpunk'] [style*='color: #334155'],
+[data-theme='cyberpunk'] .muted,
+[data-theme='cyberpunk'] .text-zinc-600 {
+  color: var(--tb-text-muted) !important;
+}
+
+/* Override dark border colors on buttons/cards */
+[data-theme='cyberpunk'] [style*='border-color: rgb(20, 27, 52)'],
+[data-theme='cyberpunk'] [style*='border: 2px solid rgb(20, 27, 52)'] {
+  border-color: var(--tb-border-subtle) !important;
+}
+
+/* Divider lines inside arrival board & route lists */
+[data-theme='cyberpunk'] [style*='border-bottom: 1px solid rgb(226, 232, 240)'],
+[data-theme='cyberpunk'] [style*='border-bottom: 1px solid #e2e8f0'] {
+  border-bottom-color: rgba(0, 240, 255, 0.2) !important;
+}
+
+/* Modal dialogs */
+[data-theme='cyberpunk'] [role='dialog'] > div {
+  background: var(--tb-surface) !important;
+  color: var(--tb-text) !important;
+  border-color: var(--tb-cyan) !important;
+  box-shadow: 4px 4px 0 rgba(0, 240, 255, 0.35) !important;
+}
+
+/* Monospace numeric alignment */
+[data-theme='cyberpunk'] .cyber-num,
 [data-board-theme='cyberpunk-16bit'] .cyber-num {
   font-family: var(--tb-font-num);
   font-variant-numeric: tabular-nums;
