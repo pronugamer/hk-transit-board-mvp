@@ -10,11 +10,13 @@ const CREAM = '#fdf3d8';
 interface LiveTrainTrackerBarProps {
   target: TrackedTrainTarget;
   onStop: () => void;
+  themeId?: string;
 }
 
 export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
   target,
   onStop,
+  themeId,
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -23,6 +25,7 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
+  const isCyber = themeId === 'cyberpunk-16bit';
   const pos = estimateTrackedTrainPosition(target, nowMs);
   const count = target.stations.length;
   const maxIdx = Math.max(1, count - 1);
@@ -30,25 +33,32 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
   const trainIcon = target.mode === 'mtr' ? '🚇' : '🚊';
   const cleanDest = target.destLabel.replace(/^往\s*/, '').trim();
 
+  const railColor = isCyber ? '#00f0ff' : target.lineColor;
+  const borderColor = isCyber ? '#00f0ff' : INK;
+  const textColor = isCyber ? '#e6f7ff' : INK;
+  const subTextColor = isCyber ? '#7aa3b8' : '#334155';
+  const targetDotBg = isCyber ? '#ffb000' : '#fde047';
+
   return (
     <div
       aria-label="列車追蹤綫路圖"
-      className="relative border-2 p-2.5"
+      className={`relative border-2 p-2.5 ${isCyber ? 'cyber-city-bg cyber-pixel-frame' : ''}`}
       style={{
-        borderColor: INK,
-        background: CREAM,
-        color: INK,
-        boxShadow: '3px 3px 0 #000',
+        borderColor,
+        background: isCyber ? '#050a14' : CREAM,
+        color: textColor,
+        boxShadow: isCyber ? '3px 3px 0 rgba(0,240,255,0.35)' : '3px 3px 0 #000',
       }}
     >
       {/* Top Info Row */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span
-            className="shrink-0 border-2 px-1.5 py-0.5 text-[11px] font-extrabold text-white"
+            className="shrink-0 border-2 px-1.5 py-0.5 text-[11px] font-extrabold"
             style={{
-              borderColor: INK,
-              background: target.lineColor,
+              borderColor,
+              background: isCyber ? '#0b1322' : target.lineColor,
+              color: isCyber ? '#00f0ff' : '#ffffff',
               whiteSpace: 'nowrap',
             }}
           >
@@ -56,7 +66,7 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
           </span>
           <span
             className="truncate text-xs font-extrabold"
-            style={{ color: INK }}
+            style={{ color: textColor }}
           >
             {target.platform ? `${target.platform} · ` : ''}
             {cleanDest ? `往${cleanDest}` : target.targetStationName}
@@ -67,12 +77,12 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
           onClick={onStop}
           className="cursor-pointer border-2 px-2 py-0.5 text-[11px] font-extrabold"
           style={{
-            borderColor: INK,
-            background: '#ffffff',
-            color: INK,
+            borderColor,
+            background: isCyber ? '#0f1b30' : '#ffffff',
+            color: isCyber ? '#00f0ff' : INK,
             whiteSpace: 'nowrap',
             flexShrink: 0,
-            boxShadow: '2px 2px 0 #000',
+            boxShadow: isCyber ? '2px 2px 0 rgba(0,240,255,0.4)' : '2px 2px 0 #000',
           }}
         >
           停止追蹤
@@ -81,15 +91,19 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
 
       {/* Status Row */}
       <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-bold">
-        <span className="truncate" style={{ color: '#334155' }}>
+        <span className="truncate" style={{ color: subTextColor }}>
           {pos.statusLabel}
           {!pos.arrived && pos.currentStationName
             ? `（經過 ${pos.currentStationName}）`
             : ''}
         </span>
         <span
-          className="shrink-0 font-extrabold"
-          style={{ color: target.lineColor, whiteSpace: 'nowrap' }}
+          className={`shrink-0 font-extrabold ${isCyber ? 'cyber-num' : ''}`}
+          style={{
+            color: isCyber ? '#ffb000' : target.lineColor,
+            whiteSpace: 'nowrap',
+            fontVariantNumeric: 'tabular-nums',
+          }}
         >
           {target.etaHm}
         </span>
@@ -99,10 +113,10 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
       <div className="relative mt-3 mb-1 px-2 pt-5 pb-5">
         {/* Base Rail Line */}
         <div
-          className="relative h-2 w-full rounded-full border"
+          className={`relative h-2 w-full rounded-full border ${isCyber ? 'cyber-neon-rail' : ''}`}
           style={{
-            borderColor: INK,
-            background: '#e2e8f0',
+            borderColor,
+            background: isCyber ? '#0f1b30' : '#e2e8f0',
           }}
         >
           {/* Active Line Fill up to Target Station */}
@@ -110,8 +124,8 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
             className="absolute top-0 bottom-0 left-0 rounded-full"
             style={{
               width: `${targetPct}%`,
-              background: target.lineColor,
-              opacity: 0.3,
+              background: railColor,
+              opacity: isCyber ? 0.35 : 0.3,
             }}
           />
           {/* Traveled Fill up to Train Position */}
@@ -119,7 +133,7 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
             className="absolute top-0 bottom-0 left-0 rounded-full transition-all duration-700"
             style={{
               width: `${pos.progressPct}%`,
-              background: target.lineColor,
+              background: railColor,
             }}
           />
 
@@ -133,10 +147,11 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
             title={pos.statusLabel}
           >
             <div
-              className="flex items-center justify-center rounded-full border-2 bg-white px-1 py-0.5 text-sm leading-none"
+              className="flex items-center justify-center rounded-full border-2 px-1 py-0.5 text-sm leading-none"
               style={{
-                borderColor: target.lineColor,
-                boxShadow: '2px 2px 0 #000',
+                borderColor: railColor,
+                background: isCyber ? '#0b1322' : '#ffffff',
+                boxShadow: isCyber ? '0 0 10px rgba(0,240,255,0.65)' : '2px 2px 0 #000',
               }}
             >
               <span>{trainIcon}</span>
@@ -159,12 +174,15 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
                   style={{
                     width: isTarget ? 15 : 10,
                     height: isTarget ? 15 : 10,
-                    borderColor: INK,
+                    borderColor: isCyber && isTarget ? '#ffb000' : borderColor,
                     background: isTarget
-                      ? '#fde047'
+                      ? targetDotBg
                       : isPassed
-                        ? target.lineColor
-                        : '#ffffff',
+                        ? railColor
+                        : isCyber
+                          ? '#050a14'
+                          : '#ffffff',
+                    boxShadow: isCyber && isTarget ? '0 0 8px rgba(255,176,0,0.8)' : undefined,
                   }}
                 />
                 <div
@@ -174,7 +192,13 @@ export const LiveTrainTrackerBar: React.FC<LiveTrainTrackerBarProps> = ({
                     fontSize: isTarget ? 10 : 9,
                     lineHeight: 1.1,
                     fontWeight: isTarget ? 900 : 700,
-                    color: isTarget ? '#0f172a' : '#475569',
+                    color: isCyber
+                      ? isTarget
+                        ? '#ffb000'
+                        : '#b8d7e8'
+                      : isTarget
+                        ? '#0f172a'
+                        : '#475569',
                     whiteSpace: 'nowrap',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',

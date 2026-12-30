@@ -223,6 +223,27 @@ export const App: React.FC = () => {
     readLiveTrackingEnabled()
   );
   const [trackedTrain, setTrackedTrain] = useState<TrackedTrainTarget | null>(null);
+  const [boardThemeId, setBoardThemeId] = useState<'classic-street' | 'cyberpunk-16bit'>(() => {
+    if (typeof window === 'undefined') return 'classic-street';
+    try {
+      return window.localStorage.getItem('hk_transit_board_theme_v1') === 'cyberpunk-16bit'
+        ? 'cyberpunk-16bit'
+        : 'classic-street';
+    } catch {
+      return 'classic-street';
+    }
+  });
+  const toggleBoardTheme = useCallback(() => {
+    setBoardThemeId((prev) => {
+      const next = prev === 'cyberpunk-16bit' ? 'classic-street' : 'cyberpunk-16bit';
+      try {
+        window.localStorage.setItem('hk_transit_board_theme_v1', next);
+      } catch {
+        // ignore storage error
+      }
+      return next;
+    });
+  }, []);
   const handleToggleLiveTracking = useCallback((enabled: boolean) => {
     setLiveTrackingEnabled(enabled);
     saveLiveTrackingEnabled(enabled);
@@ -802,7 +823,7 @@ export const App: React.FC = () => {
   );
 
   return (
-    <div className="board-shell">
+    <div className="board-shell" data-board-theme={boardThemeId}>
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {screen === 'live' && !arrivalBoardOpen ? (
@@ -1389,9 +1410,25 @@ export const App: React.FC = () => {
       {trackedTrain && (
         <LiveTrainTrackerBar
           target={trackedTrain}
+          themeId={boardThemeId}
           onStop={() => setTrackedTrain(null)}
         />
       )}
+
+      <div style={{ display: 'flex', justifyContent: 'center' }}>
+        <button
+          type="button"
+          className="btn"
+          onClick={toggleBoardTheme}
+          style={
+            boardThemeId === 'cyberpunk-16bit'
+              ? { borderColor: '#00f0ff', background: '#0b1322', color: '#00f0ff', fontSize: 12 }
+              : { fontSize: 12 }
+          }
+        >
+          🎨 更換主題：{boardThemeId === 'cyberpunk-16bit' ? 'Cyberpunk 16-bit' : '預設經典'}
+        </button>
+      </div>
 
       <footer className="board-footer">
         <div>資料來源：香港政府開放數據 (data.gov.hk)，電車／渡輪為參考班次</div>
